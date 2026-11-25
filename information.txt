@@ -116,3 +116,23 @@ proactor：连接状态是 malloc 出来的 conn_info 对象，【没有 fd → 
 //
 make flash_kv           # 只编主节点
 make flash_kv_slave     # 只编从节点
+
+//11.25 日志分级
+DEBUG
+INFO
+WARN
+ERROR
+
+//
+    "persist": {
+        "mode": "snapshot"
+    }
+    mode只有snapshot和incremental
+incremental不执行SAVE，会返回错误
+//
+日志模块
+输出到 stderr，不支持文件
+stderr 默认无缓冲 → kill -9 时日志不丢。
+要落文件？./flash_kv -c config.json 2> kvstore.log 就够了，不需要代码支持
+
+

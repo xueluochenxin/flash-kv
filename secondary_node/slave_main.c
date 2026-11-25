@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <sys/stat.h>    /* mkdir */
-
+#include "kv_conf.h"
 #include "kvbuf.h"
 #include "kv_foreach.h"
 #include "kv_persist.h"  /* DATA_DIR */
@@ -55,44 +55,43 @@ extern int protocol(char *msg, char *response);
 #include "kvmemctl.h"
 #endif
 
-int main(int argc, char **argv)
+int main(void)
 {
-    if (argc != 4)
-    {
-        fprintf(stderr, "用法: %s <本机监听端口> <主节点IP> <主节点端口>\n", argv[0]);
+    kvconf_t conf;
+
+    /*  日志先起：级别用默认值，保证"配置读失败"能被报出来 */
+    kvlog_init(LOG_INFO);
+
+  
+    kvconf_default(&conf);
+    if (kvconf_load(KV_CONF_PATH, &conf) != 0) {
+        log_error("配置加载失败: %s", kvconf_error());
         return -1;
     }
 
-    int         port        = atoi(argv[1]);
-    const char *master_ip   = argv[2];
-    int         master_port = atoi(argv[3]);
 
-    printf("[startup] 从节点模式，监听 %d，主节点 %s:%d\n",
-           port, master_ip, master_port);
+    kvlog_set_level(conf.log_level);
 
+    log_info("从节点 监听 %s:%d  本机标识=%s  连接主节点 %s:%d",
+             conf.slave.listen_ip, conf.slave.listen_port, conf.slave.address,
+             conf.master.address, conf.master.listen_port);
     kv_mempool_init();
-    if (mkdir(DATA_DIR, 0755) != 0 && errno != EEXIST)
-    {
-        perror("mkdir " DATA_DIR);
-        return -1;
-    }
 
-    kv_store_engine_create();        /* 和主节点用同一套引擎创建 */
+    kv_store_engine_create();        
 
     /* 启动同步协程。必须在 coroutinue_start 之前：它只是入队 */
-    if (kv_repl_slave_start(master_ip, master_port, protocol) != 0)
-    {
-        fprintf(stderr, "启动从节点同步失败（当前网络层不支持）\n");
+    if (kv_repl_slave_start(conf.master.address, conf.master.listen_port, protocol) != 0) {
+        log_error("启动从节点同步失败（当前网络层不支持从节点）");
         return -1;
     }
 
     /* 网络层启动（死循环）。从节点同时对外提供读服务 */
 #if (NET_ENGINE == REACTOR)
-    reactor_start(port, protocol);
+    reactor_start(conf.slave.listen_port, protocol);
 #elif (NET_ENGINE == PROACTOR)
-    proactor_start(port, protocol);
+    proactor_start(conf.slave.listen_port, protocol);
 #elif NET_ENGINE == NTYCO
-    coroutinue_start(port, protocol);
+    coroutinue_start(conf.slave.listen_port, protocol);
 #endif
 
 #if (STORE_ENGINE == ARRAY_S)

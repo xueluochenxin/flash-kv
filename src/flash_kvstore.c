@@ -4,11 +4,12 @@
 #include <errno.h>
 #include <unistd.h>   /* fsync()  */
 #include <sys/stat.h> /* mkdir()  */
-
+#include "kvlog.h"
 #include "kvbuf.h"      /* kv_load 里要用 kvbuf_process */
 #include "kv_foreach.h" /* dump 里要用 kv_store_foreach */
 #include "kv_persist.h" /* kv_dump / kv_load / kv_aof_open */
 #include "kv_repl.h"    /* kv_repl_master_init / kv_repl_slave_start / kv_repl_is_slave */
+#include "kv_conf.h"
 // static FILE *g_aof_fp = NULL;
 /////////////////////////////////////////////** */////////////////////////////////////////////
 
@@ -130,11 +131,21 @@ void kv_store_engine_create(void)
 #ifndef KV_SLAVE_BUILD        /* 从节点构建时，这个 main 不参与编译 */
 int main(int argc, char **argv)
 {
-    if (argc != 2)
-    {
+    kvconf_t conf;
+
+   
+    kvlog_init(LOG_INFO);
+    kvconf_default(&conf);
+    if (kvconf_load(KV_CONF_PATH, &conf) != 0) {
+        log_error("配置加载失败: %s", kvconf_error());
         return -1;
     }
-    int port = atoi(argv[1]);
+
+    kvlog_set_level(conf.log_level);
+
+    log_info("主节点 监听 %s:%d  本机标识=%s  持久化=%s",
+             conf.master.listen_ip, conf.master.listen_port, conf.master.address,
+             conf.persist_mode == PERSIST_SNAPSHOT ? "snapshot" : "incremental");
     kv_mempool_init();
     if (mkdir(DATA_DIR, 0755) != 0 && errno != EEXIST)
     {
@@ -164,11 +175,11 @@ int main(int argc, char **argv)
     kv_repl_master_init();          /* 注册 SYNC 钩子 */
 #if (NET_ENGINE == REACTOR)
 
-    reactor_start(port, protocol);
+    reactor_start(conf.master.listen_port, protocol);
 #elif (NET_ENGINE == PROACTOR)
-    proactor_start(port, protocol);
+    proactor_start(conf.master.listen_port, protocol);
 #elif NET_ENGINE == NTYCO
-    coroutinue_start(port, protocol);
+    coroutinue_start(conf.master.listen_port, protocol);
 #endif
 
 #if (STORE_ENGINE == ARRAY_S)
@@ -181,5 +192,6 @@ int main(int argc, char **argv)
     skiplist_destroy(sl);
 #endif
     kv_mempool_destroy();
+    return 0;
 }
 #endif
