@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <ctype.h>
 #include "kv_foreach.h"
+#include <stddef.h>
 struct kv_array_entry* kv_array=NULL;
 
 

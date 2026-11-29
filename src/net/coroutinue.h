@@ -7,9 +7,10 @@
 #include <string.h>
 #include <arpa/inet.h>
 #include "nty_coroutine.h"
+#include "kvbuf.h"
 #define CONN_BUF_SIZE 4096
 
-typedef int (*PROTOCOL) (char* msg,char* response);
+typedef kv_handler_fn PROTOCOL;
 
 extern PROTOCOL protocol_handler;
 

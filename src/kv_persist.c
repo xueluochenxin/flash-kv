@@ -10,7 +10,7 @@
 #include "kv_repl.h"
 
 static FILE *g_aof_fp = NULL;
-
+static int   g_aof_file_on = 0;  
 /* ── AOF 写入：一条写命令的原始字节，两个目的地 ──
    本地文件（主节点重启恢复）+ 所有从节点（主从同步）。 */
 static void aof_append(const char *raw, size_t len)
@@ -18,31 +18,29 @@ static void aof_append(const char *raw, size_t len)
     if (len == 0)
         return;
 
-    if (g_aof_fp != NULL) {
+    /* 目的地 1：本地文件（按模式决定写不写） */
+    if (g_aof_file_on && g_aof_fp != NULL) {
         fwrite(raw, 1, len, g_aof_fp);
-
-        /* fflush 每次都做：不刷的话数据还在 stdio 用户态缓冲里，
-           kill -9 会丢。fsync 是另一层次（防断电），按策略做，不在这里。 */
-        fflush(g_aof_fp);
+        fflush(g_aof_fp);      /* kill -9 时数据还在内核页缓存里 */
     }
 
-    kv_repl_broadcast(raw, len);      /* 第二个目的地：从节点 */
+    /* 目的地 2：从节点（永远做，和持久化模式无关） */
+    kv_repl_broadcast(raw, len);
 }
 
-int kv_aof_open(const char *path)
+int kv_write_hook_init(const char *aof_path, int enable_file)
 {
-    if (g_aof_fp != NULL)
+    kv_set_aof_hook(aof_append);          /* 钩子永远注册 */
+
+    g_aof_file_on = enable_file;
+    if (!enable_file)
         return 0;
 
-    g_aof_fp = fopen(path, "ab");     /* ab = 追加 + 二进制，绝不截断 */
-    if (g_aof_fp == NULL) {
-        perror("fopen aof");
-        return -1;
-    }
-
-    kv_set_aof_hook(aof_append);
-    return 0;
+    g_aof_fp = fopen(aof_path, "ab");
+    return (g_aof_fp != NULL) ? 0 : -1;
 }
+
+
 
 int kv_aof_truncate(void)
 {
@@ -65,16 +63,16 @@ int kv_aof_truncate(void)
 static int dump_one(char *k, char *v, void *arg)
 {
     FILE  *fp   = (FILE *)arg;
+    size_t klen = strlen(k);
     size_t vlen = strlen(v);
 
-    if (fprintf(fp, "SETB %s %zu\n", k, vlen) < 0)
-        return -1;                    /* 非 0 → 让遍历提前停下 */
+    if (fprintf(fp, "3\r\n3\r\nSET\r\n%zu\r\n", klen) < 0) return -1;
+    if (fwrite(k, 1, klen, fp) != klen)                    return -1;
+    if (fputs("\r\n", fp) == EOF)                          return -1;
 
-    if (vlen > 0 && fwrite(v, 1, vlen, fp) != vlen)
-        return -1;
-
-    if (fputc('\n', fp) == EOF)       /* 正文后补换行，纯为文件可读 */
-        return -1;
+    if (fprintf(fp, "%zu\r\n", vlen) < 0)                  return -1;
+    if (vlen > 0 && fwrite(v, 1, vlen, fp) != vlen)        return -1;
+    if (fputs("\r\n", fp) == EOF)                          return -1;
 
     return 0;
 }
@@ -137,7 +135,7 @@ kill -9：程序缓冲丢 → 必须 fflush
 */
 /* ── 从文件回放 ──
    核心：不写任何新的解析代码，整段丢给 kvbuf_process。 */
-int kv_load(const char *path, int (*handler)(char *msg, char *response))
+int kv_load(const char *path, kv_handler_fn handler)
 {
     FILE   *fp;
     kvbuf   rbuf, sbuf;

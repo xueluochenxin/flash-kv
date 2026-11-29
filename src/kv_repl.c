@@ -34,12 +34,19 @@ static int sync_one(char *k, char *v, void *arg)
 {
     kvbuf *b    = (kvbuf *)arg;
     char   head[64];
+    size_t klen = strlen(k);
     size_t vlen = strlen(v);
-    int    hn   = snprintf(head, sizeof(head), "SETB %s %zu\n", k, vlen);
 
+    int hn = snprintf(head, sizeof(head), "3\r\n3\r\nSET\r\n%zu\r\n", klen);
+    if (hn <= 0 || kvbuf_append(b, head, (size_t)hn) != 0) return -1;
+    if (kvbuf_append(b, k, klen) != 0)                     return -1;
+    if (kvbuf_append(b, "\r\n", 2) != 0)                   return -1;
+
+    hn = snprintf(head, sizeof(head), "%zu\r\n", vlen);
     if (hn <= 0 || kvbuf_append(b, head, (size_t)hn) != 0) return -1;
     if (kvbuf_append(b, v, vlen) != 0)                     return -1;
-    if (kvbuf_append(b, "\n", 1) != 0)                     return -1;
+    if (kvbuf_append(b, "\r\n", 2) != 0)                   return -1;
+
     return 0;
 }
 
@@ -66,36 +73,28 @@ static int repl_full_sync(int fd)
 }
 
 /* SYNC 命令的执行体：登记从节点 → 推全量 */
-static int repl_sync_hook(int conn_fd,kvbuf *out)
+int kv_repl_sync_hook(int conn_fd)
 {
-    (void)out;   //显式告诉编译器“这个参数我是故意不用的”
-                        /* 全量走 kv_net_push，不再用 sbuf */
-
     if (conn_fd < 0)                 return -1;
     if (g_slave_count >= MAX_SLAVES) return -1;
 
-    /* 同一个 fd 重复发 SYNC：已登记过就忽略 */
     for (int i = 0; i < g_slave_count; i++)
         if (g_slaves[i].fd == conn_fd) return 0;
 
-    /* ① 先登记。登记到这里只做一次赋值，不 yield，
-          所以不会有广播漏在这个窗口里 */
     g_slaves[g_slave_count++].fd = conn_fd;
 
-    /* ② 再推全量。push 内部 yield 期间到来的广播会追加到同一条队列 */
     if (repl_full_sync(conn_fd) != 0) {
         g_slave_count--;
         return -1;
     }
 
     printf("[master] 从节点 fd=%d 全量已入队\n", conn_fd);
-    return 0;                    
+    return 0;
 }
-
 
 int kv_repl_master_init(void)
 {
-    kv_set_sync_hook(repl_sync_hook);
+    //kv_set_sync_hook(repl_sync_hook);
     return 0;
 }
 
@@ -141,7 +140,7 @@ int kv_repl_is_slave_fd(int fd)
 static int  g_is_slave    = 0;
 static char g_master_ip[64] = {0};
 static int  g_master_port   = 0;
-static int (*g_protocol)(char *msg, char *response) = NULL;
+static kv_handler_fn g_protocol = NULL;
 /* ══════════ 从节点：拉数据 + 重放 ══════════ */
 
 
@@ -166,15 +165,15 @@ static void repl_slave_coro(void *arg)
         inet_pton(AF_INET, g_master_ip, &a.sin_addr);
 
         if (nty_connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
-            printf("[slave] 连不上 %s:%d，3 秒后重试\n", g_master_ip, g_master_port);
+            printf("[slave] 连不上 %s:%d，10 秒后重试\n", g_master_ip, g_master_port);
             nty_close(fd);
-            nty_coroutine_sleep(3000);
+            nty_coroutine_sleep(10000);
             continue;
         }
 
         printf("[slave] 已连接主节点 %s:%d\n", g_master_ip, g_master_port);
 
-        nty_send(fd, "SYNC\n", 5, 0);   /* 报到：请把全量给我 */
+        nty_send(fd, "1\r\n4\r\nSYNC\r\n", 12, 0);   /* 12 字节，别数错 */
         kv_store_clear();                /* 先清空，再重灌，避免旧 key 残留 */
 
         kvbuf rbuf, sbuf;
@@ -208,7 +207,7 @@ static void repl_slave_coro(void *arg)
 }
 
 int kv_repl_slave_start(const char *master_ip, int master_port,
-                        int (*handler)(char *msg, char *response))
+                        kv_handler_fn handler)
 {
     if (master_ip == NULL || handler == NULL)
         return -1;
@@ -228,11 +227,10 @@ int kv_repl_is_slave(void) { return g_is_slave; }
 
 #else  /* ══════ 非协程层：全部空实现，保证编译通过 ══════ */
 
-int kv_repl_slave_start(const char *ip, int port,
-                        int (*handler)(char *msg, char *response))
+int kv_repl_slave_start(const char *ip, int port, kv_handler_fn handler)
 {
     (void)ip; (void)port; (void)handler;
-    fprintf(stderr, "[repl] 主从同步只在 NET=ntyco 下可用，--slave 已忽略\n");
+    fprintf(stderr, "[repl] 主从同步只在 NET=ntyco 下可用\n");
     return -1;
 }
 

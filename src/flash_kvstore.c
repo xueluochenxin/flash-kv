@@ -64,32 +64,51 @@
 #endif
 ////
 
-int protocol(char *msg, char *response)
+static int g_persist_mode = PERSIST_SNAPSHOT;
+
+int protocol(int argc, char **argv, size_t *argvlen, char *response, int conn_fd)
 {
+    if (argc < 1 || argvlen[0] == 0)
+        return kv_reply(response, "-INVALID\r\n", 10);
 
-    if (strncmp(msg, "SAVE", 4) == 0 && (msg[4] == '\0' || msg[4] == ' '))
-    {
+    /* ── SAVE：只有全量持久化模式允许 ── */
+    if (strcmp(argv[0], "SAVE") == 0) {
+        if (argc != 1)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        if (g_persist_mode != PERSIST_SNAPSHOT)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
         if (kv_dump(SNAPSHOT) != 0)
-            sprintf(response, "WRONG\n");
-        else
-        {
-            kv_aof_truncate();
-            sprintf(response, "OK\n");
-        }
+            return kv_reply(response, "-WRONG\r\n", 8);
 
-        return (int)strlen(response);
+        //kv_aof_truncate();
+        return kv_reply(response, "+OK\r\n", 5);
     }
 
+    /* ── SYNC：登记从节点 + 推全量（走 kv_net_push，不占 response） ── */
+    if (strcmp(argv[0], "SYNC") == 0) {
+        if (argc != 1)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        if (kv_repl_sync_hook(conn_fd) != 0)
+            return kv_reply(response, "-WRONG\r\n", 8);
+
+        return 0;              /* 没有应答字节，全量已经 push 出去了 */
+    }
+
+    /* ── 其余交给存储引擎 ── */
 #if (STORE_ENGINE == ARRAY_S)
-    return kvs_array_protocol(msg, response);
+    return kvs_array_exec(argc, argv, argvlen, response, conn_fd);
 #elif (STORE_ENGINE == RBTREE_S)
-    return kvs_rbtree_protocol(msg, response);
+    return kvs_rbtree_exec(argc, argv, argvlen, response, conn_fd);
 #elif (STORE_ENGINE == HASH_S)
-    return kvs_hash_protocol(msg, response);
+    return kvs_hashmap_exec(argc, argv, argvlen, response, conn_fd);
 #elif (STORE_ENGINE == SKIPLIST_S)
-    return kvs_skiplist_protocol(msg, response);
+    return kvs_skiplist_exec(argc, argv, argvlen, response, conn_fd);
 #endif
 }
+
 int kv_store_foreach(kv_visit_fn fn, void *arg)
 {
 #if STORE_ENGINE == ARRAY_S
@@ -129,11 +148,10 @@ void kv_store_engine_create(void)
 }
 
 #ifndef KV_SLAVE_BUILD        /* 从节点构建时，这个 main 不参与编译 */
-int main(int argc, char **argv)
+int main(void)
 {
     kvconf_t conf;
 
-   
     kvlog_init(LOG_INFO);
     kvconf_default(&conf);
     if (kvconf_load(KV_CONF_PATH, &conf) != 0) {
@@ -142,6 +160,7 @@ int main(int argc, char **argv)
     }
 
     kvlog_set_level(conf.log_level);
+    g_persist_mode = conf.persist_mode;
 
     log_info("主节点 监听 %s:%d  本机标识=%s  持久化=%s",
              conf.master.listen_ip, conf.master.listen_port, conf.master.address,
@@ -155,20 +174,27 @@ int main(int argc, char **argv)
 
     kv_store_engine_create();
 
-    if (kv_load(SNAPSHOT, protocol) != 0)
-    {
-        fprintf(stderr, "加载快照失败: %s\n", SNAPSHOT);
-        return -1;
-    }
-    printf("[startup] 已加载 %s\n", SNAPSHOT);
+    int incremental = (conf.persist_mode == PERSIST_INCREMENTAL);
 
-    if (kv_load(AOF_FILE, protocol) != 0)
-    {
-        fprintf(stderr, "加载 AOF 失败: %s\n", AOF_FILE);
-        return -1;
+
+    /* ── 按模式决定读哪份文件 ── */
+    if (incremental) {
+        if (kv_load(AOF_FILE, protocol) != 0) {
+            log_error("加载 AOF 失败: %s", AOF_FILE);
+            return -1;
+        }
+        log_info("已加载 AOF %s", AOF_FILE);
+    } else {
+        if (kv_load(SNAPSHOT, protocol) != 0) {
+            log_error("加载快照失败: %s", SNAPSHOT);
+            return -1;
+        }
+        log_info("已加载快照 %s", SNAPSHOT);
     }
-    if (kv_aof_open(AOF_FILE) != 0)
-    {
+
+    /* ── 钩子必须注册（广播）；文件只在增量模式打开 ── */
+    if (kv_write_hook_init(AOF_FILE, incremental) != 0) {
+        log_error("打开 AOF 失败: %s", AOF_FILE);
         return -1;
     }
 

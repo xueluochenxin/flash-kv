@@ -389,7 +389,7 @@ int kvs_hashmap_exec(int argc, char **argv, size_t *argvlen,
         if (argc != 2 || argvlen[1] == 0)
             return kv_reply(response, "-INVALID\r\n", 10);
 
-        if (hash_remove(hash, argv[1]) == 0)
+        if (hashmap_remove(hash, argv[1]) == 0)
             return kv_reply(response, "-INEXIST\r\n", 10);
 
         return kv_reply(response, "+OK\r\n", 5);

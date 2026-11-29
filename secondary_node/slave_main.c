@@ -14,7 +14,8 @@
 #include "kv_repl.h"
 
 /* protocol() 定义在 flash_kvstore.c，这里只需要声明 */
-extern int protocol(char *msg, char *response);
+extern int protocol(int argc, char **argv, size_t *argvlen,
+                    char *response, int conn_fd);
 
 #define REACTOR 1
 #define PROACTOR 2

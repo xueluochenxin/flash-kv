@@ -5,7 +5,7 @@ struct kv_array_entry
     char* key;
     char* value;
 };
-
+#include <stddef.h>
 #define ARRAY_LENTH 1024
 
 extern struct kv_array_entry* kv_array;
