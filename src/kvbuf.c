@@ -3,100 +3,26 @@
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <stdint.h> 
 /* ── 应答缓冲的上界：见过的最大命令长度 ── */
 static size_t g_max_cmd_len = 256;
-static kvbuf g_linebuf;             // 给protocol解析用的
-static kvbuf g_tmpbuf;              // 接受引擎的返回
 static kv_aof_fn g_aof_hook = NULL; // kvbuf.c不负责写，文件路径等都保存在flash_kvstore里面。这里只负责通知，所以叫钩子
-static kv_sync_fn g_sync_hook = NULL;
+static kvbuf g_argbuf;
 
-void kv_set_sync_hook(kv_sync_fn fn)
+void kv_note_cmd_len(size_t len)
 {
-    g_sync_hook = fn;
+    if (len + 64 > g_max_cmd_len)
+        g_max_cmd_len = len + 64;
 }
+
+size_t kv_max_cmd_len(void) 
+{ return g_max_cmd_len; }
+
 void kv_set_aof_hook(kv_aof_fn fn)
 {
     g_aof_hook = fn;
 }
-static int kv_is_write_cmd(const char *base, size_t len)
-{
-    size_t i = 0;
 
-    while (i < len && isspace((unsigned char)base[i]))
-        i++; /* 跳前导空白 */
-
-    const char *p = base + i;
-    size_t left = len - i;
-
-    if (left >= 3 && memcmp(p, "SET", 3) == 0 &&
-        (left == 3 || isspace((unsigned char)p[3]))) // 至少三个字节，set后面是空白
-        return 1;
-
-    if (left >= 3 && memcmp(p, "MOD", 3) == 0 &&
-        (left == 3 || isspace((unsigned char)p[3])))
-        return 1;
-
-    if (left >= 3 && memcmp(p, "DEL", 3) == 0 &&
-        (left == 3 || isspace((unsigned char)p[3])))
-        return 1;
-
-    return 0;
-}
-static int kvbuf_terminate(kvbuf *b)
-{
-    if (kvbuf_reserve(b, b->len + 1) != 0)
-        return -1;
-
-    b->p[b->len] = '\0';
-    return 0;
-}
-static int parse_setb_head(const char *line, size_t len,
-                           const char **key, size_t *keylen, size_t *vlen) // 解析头部，成功返回0
-{
-    size_t i = 5; /* 跳过 "SETB " */
-
-    /* ---- key：到下一个空白为止 ---- */
-    size_t kstart = i;
-    while (i < len && line[i] != ' ' && line[i] != '\t')
-        i++;
-
-    if (i == kstart) /* 没有 key */
-        return -1;
-
-    *key = line + kstart;
-    *keylen = i - kstart;
-
-    /* ---- 跳过空白 ---- */
-    while (i < len && (line[i] == ' ' || line[i] == '\t'))
-        i++;
-
-    if (i >= len) /* 没有长度字段 */
-        return -1;
-
-    /* ---- 十进制长度 ----
-       不要用 strtoul：这一行还没被 '\0' 截断，
-       strtoul 会越过 len 一直往后读，读到正文里去 */
-    size_t v = 0;
-    size_t nstart = i;
-
-    while (i < len)
-    {
-        if (line[i] < '0' || line[i] > '9')
-            return -1;
-
-        if (v > ((size_t)-1 - 9) / 10) /* 防溢出 */
-            return -1;
-
-        v = v * 10 + (size_t)(line[i] - '0');
-        i++;
-    }
-
-    if (i == nstart)
-        return -1;
-
-    *vlen = v;
-    return 0;
-}
 void kvbuf_init(kvbuf *b)
 {
     b->cap = 0;
@@ -146,189 +72,141 @@ int kvbuf_append(kvbuf *b, const char *data, size_t n)
     b->len += n;
     return 0;
 }
-
-void kv_note_cmd_len(size_t len)
+/*
+ * 解析"一行十进制数 + \r\n"。
+ *   返回 0 → 成功，*out 是值，*next 是 '\r\n' 之后的偏移
+ *   返回 1 → 数据不够，等下次 recv
+ *   返回 -1 → 格式错（非数字、位数超 10、不是 \r\n 结尾）
+ */
+static int parse_decimal(const char *p, size_t avail, size_t *out, size_t *next)
 {
-    if (len + 64 > g_max_cmd_len)
-        g_max_cmd_len = len + 64;
-}
+    size_t i = 0, v = 0;
 
-int kvbuf_process(kvbuf *rbuf, kvbuf *sbuf,
-                  int (*handler)(char *msg, char *response), int conn_fd)
+    while (i < avail && p[i] != '\r') {
+        if (p[i] < '0' || p[i] > '9')       return -1;
+        if (i >= 10)                        return -1;   /* 位数上限 */
+        if (v > (SIZE_MAX - 9u) / 10u)      return -1;   /* 溢出 */
+        v = v * 10u + (size_t)(p[i] - '0');
+        i++;
+    }
+
+    if (i >= avail)                  return 1;   /* 还没见到 '\r' */
+    if (i + 1 >= avail)              return 1;   /* 见到 '\r'，'\n' 还没来 */
+    if (p[i + 1] != '\n')            return -1;  /* 不是 \r\n */
+
+    *out  = v;
+    *next = i + 2;
+    return 0;
+}
+/*
+ * 试算一帧：只读，绝不修改 base。
+ *   返回 0 → 整帧到齐，argc / lens / offs / end 填好
+ *   返回 1 → 数据不够
+ *   返回 -1 → 语法错误
+ */
+static int scan_frame(const char *base, size_t avail,
+                      int *argc, size_t *lens, size_t *offs, size_t *end)
+{
+    size_t v = 0, next = 0;
+    int rc = parse_decimal(base, avail, &v, &next);
+
+    if (rc != 0) return rc;
+    if (v < 1 || v > (size_t)KV_MAX_ARG) return -1;
+
+    int    n   = (int)v;
+    size_t pos = next;
+
+    for (int i = 0; i < n; i++) {
+        if (pos >= avail) return 1;
+
+        rc = parse_decimal(base + pos, avail - pos, &v, &next);
+        if (rc != 0) return rc;
+        if (v > (size_t)KV_MAX_ARG_LEN) return -1;
+
+        size_t dstart = pos + next;
+        size_t dend   = dstart + v;
+
+        if (dend < dstart)      return -1;   /* 加法溢出 */
+        if (dend + 2 < dend)    return -1;
+        if (dend + 2 > avail)   return 1;    /* 数据或帧尾还没到齐 */
+
+        if (base[dend] != '\r' || base[dend + 1] != '\n') return -1;
+
+        lens[i] = v;
+        offs[i] = dstart;
+
+        pos = dend + 2;
+        if (pos > (size_t)KV_MAX_FRAME_LEN) return -1;   /* 单帧超限，早拒 */
+    }
+
+    *argc = n;
+    *end  = pos;
+    return 0;
+}
+static int is_write_cmd(const char *name, size_t len)//判断是不是写，只有修改才进入aof
+{
+    if (len != 3) return 0;
+
+    return memcmp(name, "SET", 3) == 0
+        || memcmp(name, "MOD", 3) == 0
+        || memcmp(name, "DEL", 3) == 0;
+}
+int kvbuf_process(kvbuf *rbuf, kvbuf *sbuf, kv_handler_fn handler, int conn_fd)
 {
     size_t start = 0;
 
-    while (1)
-    {
-        char *base = rbuf->p + start;
-        size_t avail = rbuf->len - start;
+    while (rbuf->len > start) {
+        const char *base  = rbuf->p + start;
+        size_t      avail = rbuf->len - start;
 
-        /* 1. 找一行 */
-        char *nl = memchr(base, '\n', avail);
-        if (nl == NULL)
-            break; /* 没收到完整的，留着等下次 */
+        int    argc = 0;
+        size_t lens[KV_MAX_ARG];
+        size_t offs[KV_MAX_ARG];
+        size_t fend = 0;
 
-        size_t len = (size_t)(nl - base);
+        int rc = scan_frame(base, avail, &argc, lens, offs, &fend);
 
-        if (len > 5 && memcmp(base, "SETB ", 5) == 0)
-        {
-            const char *key;
-            size_t keylen, vlen;
+        if (rc == 1) break;        /* 半帧：等下次 recv，start 不动 */
+        if (rc < 0)  return -1;    /* 帧坏了：断连接 */
 
-            /*  解析头部 */
-            if (parse_setb_head(base, len, &key, &keylen, &vlen) != 0)
-            {
-                if (kvbuf_append(sbuf, "INVALID\n", 8) != 0)
-                    return -1;
-                start += len + 1;
-                continue; // 头部处理完毕，继续循环去recv value
-            }
+        /* 先记 AOF（整帧原始字节，切参数之前） */
+        if (g_aof_hook != NULL && is_write_cmd(base + offs[0], lens[0]))
+            g_aof_hook(base, fend);
 
-            /*  正文还没收全 → break，start 绝对不能动 */
-            size_t need = len + 1 + vlen; // need长度就是head+换行符+key的长度，也就是需要的总长度
-            if (avail < need)
-                break; // 继续去recv
+        /*  参数拷进工作缓冲，逐个 '\0' 结尾（rbuf 保持只读） */
+        size_t need = 0;
+        for (int i = 0; i < argc; i++)
+            need += lens[i] + 1;
 
-            /*  正文含 '\0'：当前不支持，明确报错，别静默截断 */
-            if (memchr(base + len + 1, '\0', vlen) != NULL)
-            {
-                if (kvbuf_append(sbuf, "INVALID\n", 8) != 0)
-                    return -1;
-                start += need; /* 正文也吃掉 */
-                if (start < rbuf->len && rbuf->p[start] == '\n')
-                    start += 1;
-                continue;
-            }
-            if (g_aof_hook != NULL)
-                g_aof_hook(base, need);
-            /*  组装成一条普通命令："SET <key> <正文>"，引擎无感知 */
-            g_linebuf.len = 0;
-            if (kvbuf_append(&g_linebuf, "SET ", 4) != 0)
-                return -1;
-            if (kvbuf_append(&g_linebuf, key, keylen) != 0)
-                return -1;
-            if (kvbuf_append(&g_linebuf, " ", 1) != 0)
-                return -1;
-            if (kvbuf_append(&g_linebuf, base + len + 1, vlen) != 0)
-                return -1;
-            if (kvbuf_terminate(&g_linebuf) != 0)
-                return -1;
+        if (kvbuf_reserve(&g_argbuf, need) != 0) return -1;
 
-            /* 必须更新应答上界，否则后面 GETB 取大 value 会写爆 sbuf */
-            kv_note_cmd_len(g_linebuf.len);
+        char  *argv[KV_MAX_ARG];
+        size_t argvlen[KV_MAX_ARG];
+        size_t w = 0;
 
-            /*  交给引擎 */
-            if (kvbuf_reserve(sbuf, sbuf->len + g_max_cmd_len) != 0)
-                return -1;
-
-            int num = handler(g_linebuf.p, sbuf->p + sbuf->len);
-            if (num <= 0)
-                return -1;
-
-            sbuf->len += (size_t)num;
-
-            /*  消费：头部 + '\n' + 正文 */
-            start += need;
-            if (start < rbuf->len && rbuf->p[start] == '\n')
-                start += 1; /* 容忍块尾 '\n' */
-            continue;
-        }
-        if (len > 5 && memcmp(base, "GETB ", 5) == 0)
-        {
-            const char *key = base + 5;
-            size_t keylen = len - 5;
-
-            /*  改写成 "GET <key>" */
-            g_linebuf.len = 0;
-            if (kvbuf_append(&g_linebuf, "GET ", 4) != 0)
-                return -1;
-            if (kvbuf_append(&g_linebuf, key, keylen) != 0)
-                return -1;
-            if (kvbuf_terminate(&g_linebuf) != 0)
-                return -1;
-
-            /* 引擎应答写临时缓冲 —— 不能直接写 sbuf，
-                  因为要在它前面插一个此刻还不知道长度的 "$<vlen>\n" */
-            if (kvbuf_reserve(&g_tmpbuf, g_max_cmd_len) != 0)
-                return -1;
-
-            int num = handler(g_linebuf.p, g_tmpbuf.p);
-            if (num <= 0)
-                return -1;
-
-            /*  INEXIST 原样透传。
-                  两个条件都要：只判长度会把"7 字节且以换行结尾的值"误判 */
-            if (num == 8 && memcmp(g_tmpbuf.p, "INEXIST\n", 8) == 0)
-            {
-                if (kvbuf_append(sbuf, "INEXIST\n", 8) != 0)
-                    return -1;
-            }
-            /*  引擎给的是 "value\n"，去掉末尾那个 '\n' */
-            else
-            {
-                size_t vlen = (size_t)num - 1;
-                char head[32];
-                int hn = snprintf(head, sizeof(head), "$%zu\n", vlen);
-
-                if (hn <= 0 || (size_t)hn >= sizeof(head))
-                    return -1;
-                if (kvbuf_append(sbuf, head, (size_t)hn) != 0)
-                    return -1;
-                if (kvbuf_append(sbuf, g_tmpbuf.p, vlen) != 0)
-                    return -1;
-                if (kvbuf_append(sbuf, "\n", 1) != 0)
-                    return -1;
-            }
-
-            start += len + 1;
-            continue;
+        for (int i = 0; i < argc; i++) {
+            argv[i] = g_argbuf.p + w;
+            memcpy(g_argbuf.p + w, base + offs[i], lens[i]);
+            g_argbuf.p[w + lens[i]] = '\0';
+            argvlen[i] = lens[i];
+            w += lens[i] + 1;
         }
 
-        if (g_sync_hook != NULL && len >= 4 && memcmp(base, "SYNC", 4) == 0 && (len == 4 || isspace((unsigned char)base[4])))
-        {
-            if (g_sync_hook(conn_fd,sbuf) != 0)
-                return -1;
-            start += len + 1;
-            continue;
-        }
-        
-        if (g_aof_hook != NULL && kv_is_write_cmd(base, len))
-            g_aof_hook(base, len + 1); /* 含 '\n'，原样 */
-        *nl = '\0';                    /* 原地截断 */
-        size_t l = 0, r = len;
-        while (l < r && isspace((unsigned char)base[l]))
-            l++; /* 跳过前导空白 */
-        while (r > l && isspace((unsigned char)base[r - 1]))
-            r--; /* 去掉尾部空白（含 '\r'） */
+        /*  更新应答上界 */
+        kv_note_cmd_len(fend);
 
-        if (l == r) /* 空行 / 全是空白 */
-        {
-            start += len + 1;
-            continue;
-        }
+        /*  预留应答空间 */
+        if (kvbuf_reserve(sbuf, sbuf->len + g_max_cmd_len) != 0) return -1;
 
-        base += l;           /* ← 只改局部指针，不影响 start */
-        size_t clen = r - l; /* 裁剪后的长度 */
+        /*  交给上层 */
+        int num = handler(argc, argv, argvlen, sbuf->p + sbuf->len, conn_fd);
+        if (num < 0) return -1;
 
-        /* 2. 更新应答上界 */
-        kv_note_cmd_len(len);
-
-        /* 3. 给应答留够地方，注意是追加到 sbuf 末尾 */
-        if (kvbuf_reserve(sbuf, sbuf->len + g_max_cmd_len) != 0)
-            return -1;
-
-        /* 4. 交给协议层 */
-        int num = handler(base, sbuf->p + sbuf->len);
-        if (num <= 0)
-            return -1;
-
-        sbuf->len += (size_t)num; /* 应答累积，不是发出去 */
-        start += len + 1;
+        sbuf->len += (size_t)num;
+        start     += fend;
     }
 
-    /* 5. 把处理过的字节挪走，剩下的留到下次 */
-    if (start > 0)
-    {
+    if (start > 0) {
         memmove(rbuf->p, rbuf->p + start, rbuf->len - start);
         rbuf->len -= start;
     }

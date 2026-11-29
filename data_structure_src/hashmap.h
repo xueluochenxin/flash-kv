@@ -132,7 +132,7 @@ int hashmap_last_error(const hashmap *m);
 
 extern hashmap *hash;
 
-int kvs_hash_protocol(char *msg, char *response);
-int hash_split_command(char *input, char *output[]);
+int kvs_hashmap_exec(int argc, char **argv, size_t *argvlen,
+                      char *response, int conn_fd);
 
 #endif /* HASHMAP_H */

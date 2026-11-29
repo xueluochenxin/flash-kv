@@ -207,114 +207,131 @@ if(success==0)
     return -1;
 }
 
-int split_command(char *input, char *output[])
+/* 拷一份进引擎自己的内存 */
+static char *arr_strdup(const char *s, size_t n)
 {
-    int   count = 0;
-    char *p     = input;
-
-    /* ── 前 2 个词：正常按空白切 ── */
-    while (*p && count < 2)
-    {
-        while (*p && isspace((unsigned char)*p))
-            p++;
-
-        if (*p == '\0')
-            return count;
-
-        output[count++] = p;
-
-        while (*p != '\0' && !isspace((unsigned char)*p))
-            p++;
-
-        if (*p)
-        {
-            *p = '\0';
-            p++;
-        }
-    }
-
-    /* ── 第 3 个词：吃掉剩下的整段，只去掉首尾空白 ── */
-    while (*p && isspace((unsigned char)*p))
-        p++;
-
-    if (*p != '\0')
-    {
-        char *end;
-
-        output[count++] = p;
-
-        end = p + strlen(p);
-        while (end > p && isspace((unsigned char)end[-1]))
-            end--;
-        *end = '\0';
-    }
-
-    return count;
+    char *p = (char *)kv_malloc(n + 1);
+    if (p == NULL) return NULL;
+    memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
 }
-int kvs_array_protocol(char* msg,char* response)
+
+/* 线性扫描找下标，-1 = 没有 */
+static int arr_find(const char *key)
 {
-    char *tokens[16]={0};
-    int count=split_command(msg,tokens);
-        if(count == 0||tokens[0]==NULL)          // 空输入保护
-    {
-        sprintf(response,"ERROR\n");
-        return strlen(response);
-    }
-	char* command=tokens[0];
-
-    /* 参数个数检查：SET/MOD 要 key+value，GET/DEL/EXIST 只要 key */
-    if(strcmp(command,"SET")==0||strcmp(command,"MOD")==0)
-    {
-        if(count<3||tokens[1]==NULL||tokens[2]==NULL)
-        {
-            sprintf(response,"INVALID\n");
-            return (int)strlen(response);
-        }
-    }
-    else if(strcmp(command,"GET")==0||strcmp(command,"DEL")==0||strcmp(command,"EXIST")==0)
-    {
-        if(count<2||tokens[1]==NULL)
-        {
-            sprintf(response,"INVALID\n");
-            return (int)strlen(response);
-        }
-    }
-
-    if(strcmp(command,"SET")==0)
-	{
-        kv_array_set(kv_array,tokens,response);
-	}
-    if(strcmp(command,"GET")==0)
-	{
-       kv_array_get(kv_array,tokens,response);
-	}
-    if(strcmp(command,"DEL")==0)
-	{
-		kv_array_del(kv_array,tokens,response);
-	}
-    if(strcmp(command,"MOD")==0)
-	{
-		kv_array_mod(kv_array,tokens,response);
-	}
-	if(strcmp(command,"EXIST")==0)
-	{
-		kv_array_exist(kv_array,tokens,response);
-	}
-    return strlen(response);
-}
-int kvs_array_foreach(kv_visit_fn fn, void *arg)
-{
-    if (kv_array == NULL || fn == NULL)
-        return -1;
-
     for (int i = 0; i < ARRAY_LENTH; i++)
-    {
-        if (kv_array[i].key == NULL || kv_array[i].value == NULL)
-            continue;                       /* 空槽跳过 */
+        if (kv_array[i].key != NULL && strcmp(kv_array[i].key, key) == 0)
+            return i;
+    return -1;
+}
 
-        int rc = fn(kv_array[i].key, kv_array[i].value, arg);
-        if (rc != 0)
-            return rc;                      /* 回调要求提前终止 */
+int kvs_array_exec(int argc, char **argv, size_t *argvlen,
+                   char *response, int conn_fd)
+{
+    (void)conn_fd;
+
+    if (argc < 1 || argvlen[0] == 0)
+        return kv_reply(response, "-INVALID\r\n", 10);
+
+    /* ── SET ── */
+    if (strcmp(argv[0], "SET") == 0) {
+        if (argc != 3 || argvlen[1] == 0 || argvlen[2] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        int idx = arr_find(argv[1]);
+
+        if (idx >= 0) {                        /* 已存在：只换 value */
+            char *v = arr_strdup(argv[2], argvlen[2]);
+            if (v == NULL) return kv_reply(response, "-WRONG\r\n", 8);
+
+            kv_free(kv_array[idx].value);
+            kv_array[idx].value = v;
+            return kv_reply(response, "+OK\r\n", 5);
+        }
+
+        int slot = -1;                         /* 找第一个空槽 */
+        for (int i = 0; i < ARRAY_LENTH; i++)
+            if (kv_array[i].key == NULL) { slot = i; break; }
+
+        if (slot < 0)                          /* 表满 */
+            return kv_reply(response, "-WRONG\r\n", 8);
+
+        kv_array[slot].key   = arr_strdup(argv[1], argvlen[1]);
+        kv_array[slot].value = arr_strdup(argv[2], argvlen[2]);
+
+        if (kv_array[slot].key == NULL || kv_array[slot].value == NULL) {
+            kv_free(kv_array[slot].key);
+            kv_free(kv_array[slot].value);
+            kv_array[slot].key   = NULL;
+            kv_array[slot].value = NULL;
+            return kv_reply(response, "-WRONG\r\n", 8);
+        }
+
+        return kv_reply(response, "+OK\r\n", 5);
     }
-    return 0;
+
+    /* ── GET ── */
+    if (strcmp(argv[0], "GET") == 0) {
+        if (argc != 2 || argvlen[1] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        int idx = arr_find(argv[1]);
+        if (idx < 0)
+            return kv_reply(response, "$-1\r\n", 5);
+
+        size_t vlen = strlen(kv_array[idx].value);
+        int    hn   = snprintf(response, 24, "$%zu\r\n", vlen);
+        if (hn <= 0 || hn >= 24)
+            return kv_reply(response, "-WRONG\r\n", 8);
+
+        memcpy(response + hn, kv_array[idx].value, vlen);
+        memcpy(response + hn + vlen, "\r\n", 2);
+        return hn + (int)vlen + 2;
+    }
+
+    /* ── DEL ── */
+    if (strcmp(argv[0], "DEL") == 0) {
+        if (argc != 2 || argvlen[1] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        int idx = arr_find(argv[1]);
+        if (idx < 0)
+            return kv_reply(response, "-INEXIST\r\n", 10);
+
+        kv_free(kv_array[idx].key);
+        kv_free(kv_array[idx].value);
+        kv_array[idx].key   = NULL;            /* 槽位清空，下次可复用 */
+        kv_array[idx].value = NULL;
+
+        return kv_reply(response, "+OK\r\n", 5);
+    }
+
+    /* ── MOD ── */
+    if (strcmp(argv[0], "MOD") == 0) {
+        if (argc != 3 || argvlen[1] == 0 || argvlen[2] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        int idx = arr_find(argv[1]);
+        if (idx < 0)
+            return kv_reply(response, "-INEXIST\r\n", 10);
+
+        char *v = arr_strdup(argv[2], argvlen[2]);
+        if (v == NULL) return kv_reply(response, "-WRONG\r\n", 8);
+
+        kv_free(kv_array[idx].value);
+        kv_array[idx].value = v;
+        return kv_reply(response, "+OK\r\n", 5);
+    }
+
+    /* ── EXIST ── */
+    if (strcmp(argv[0], "EXIST") == 0) {
+        if (argc != 2 || argvlen[1] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        return kv_reply(response,
+                        arr_find(argv[1]) >= 0 ? ":1\r\n" : ":0\r\n", 4);
+    }
+
+    return kv_reply(response, "-INVALID\r\n", 10);
 }

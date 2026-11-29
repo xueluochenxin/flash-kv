@@ -153,8 +153,9 @@ int skiplist_last_error(const skiplist *s);
 
 
 //
-int skiplist_split_command(char *input, char *output[]); // 返回值为解析出来的单词数目
-int kvs_skiplist_protocol(char *msg, char *response);
+int kvs_skiplist_exec(int argc, char **argv, size_t *argvlen,
+                      char *response, int conn_fd);
+                      
 extern skiplist* sl;
 #endif 
 /* SKIPLIST_H */

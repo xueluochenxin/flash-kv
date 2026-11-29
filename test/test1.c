@@ -24,11 +24,11 @@ int main(void)
     
 
     
-    const char *request1 = "SET A 123456789\nSET B abcdefg\nSAVE\n   SET C a1s0d2\n";
-
+    const char *request1 = "SETB BLOG 10\nABCDEFGHIJ";
+    const char *request2 = "GETB BLOG\n";
    
     send(sockfd, request1, strlen(request1), 0);
-
+    send(sockfd, request2, strlen(request2), 0);
 
 
     /* 

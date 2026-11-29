@@ -135,4 +135,61 @@ incremental不执行SAVE，会返回错误
 stderr 默认无缓冲 → kill -9 时日志不丢。
 要落文件？./flash_kv -c config.json 2> kvstore.log 就够了，不需要代码支持
 
+//
+11.28为什么需要符号，比如value是INEXIST，返回了不知道到底存在不，所以加上符号表示状态
++	这是状态，不是数据
+-	这是错误，不是数据
+$	后面跟 长度 + 原始字节，是数据
+:	这是数字，不是数据
+<SET>
+3\r\n                
+3\r\nSET\r\n         
+3\r\nKEY\r\n         
+5\r\nVALUE\r\n       
+<return>
++OK/r/n
+-WRONG/r/n
 
+<GET>
+2\r\n                2 个参数
+3\r\nGET\r\n         GET
+3\r\nKEY\r\n         KEY
+<return>
+$5\r\nVALUE\r\n      找到了：5 字节，内容是 VALUE
+$-1\r\n              不存在
+
+<DEL>
+2\r\n
+3\r\nDEL\r\n
+3\r\nKEY\r\n
+<return>
++OK\r\n          删掉了
+-INEXIST\r\n     本来就没有
+
+<MOD>
+3\r\n
+3\r\nMOD\r\n
+3\r\nKEY\r\n
+5\r\nVALUE\r\n
+<return>
++OK\r\n          改成功了
+-INEXIST\r\n     key 不存在（MOD 不新建）
+
+<EXIST>
+2\r\n
+5\r\nEXIST\r\n
+3\r\nKEY\r\n
+<return>
+:1\r\n           存在
+:0\r\n           不存在
+
+<SYNC>
+1\r\n4\r\nSYNC\r\n
+
+<SAVE>   //仅适用于存量，增量返回-INVALID
+1\r\n4\r\nSAVE\r\n
+
+//对于所有的未知请求，返回-INVALID
+//kvbuf process 
+语法错误（帧坏了）	找不到 \r\n、数字不是十进制、argc 越界、数据后不是 \r\n、len 越界	回 -INVALID\r\n 然后断开连接
+语义错误（帧是好的，命令不对）	未知命令、参数个数不对	回 -INVALID\r\n，连接继续

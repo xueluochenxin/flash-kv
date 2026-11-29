@@ -17,8 +17,8 @@ int kv_array_get(struct kv_array_entry* kv_array,char **msg,char* output);
 int kv_array_del(struct kv_array_entry* kv_array,char **msg,char* output);
 int kv_array_mod(struct kv_array_entry* kv_array,char **msg,char* output);
 int kv_array_exist(struct kv_array_entry* kv_array,char **msg,char* output);
-int split_command(char* input,char* output[]) ;//返回值为解析出来的单词数目
-int kvs_array_protocol(char* msg,char* response);
+int kvs_array_exec(int argc, char **argv, size_t *argvlen,
+                   char *response, int conn_fd);
 
 
 

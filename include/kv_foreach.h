@@ -1,6 +1,6 @@
 #ifndef KV_FOREACH_H
 #define KV_FOREACH_H
-
+#include <string.h>
 /*
  * 统一遍历接口。
  *
@@ -16,6 +16,11 @@
  * key/value 是引擎内部指针：只读，不要 free；
  * 遍历期间禁止 insert/erase/destroy。
  */
+static inline int kv_reply(char *response, const char *s, size_t n)
+{
+    memcpy(response, s, n);
+    return (int)n;
+}
 typedef int (*kv_visit_fn)(char *key, char *value, void *arg);
 
 int kvs_skiplist_foreach(kv_visit_fn fn, void *arg);

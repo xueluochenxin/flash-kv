@@ -500,213 +500,7 @@ void RBTREE_inorder(rbtree *T, rbtree_node *node)
     RBTREE_inorder(T, node->node.right);
 }
 
-int rb_split_command(char *input, char *output[])
-{
-    int   count = 0;
-    char *p     = input;
 
-    /* ── 前 2 个词：正常按空白切 ── */
-    while (*p && count < 2)
-    {
-        while (*p && isspace((unsigned char)*p))
-            p++;
-
-        if (*p == '\0')
-            return count;
-
-        output[count++] = p;
-
-        while (*p != '\0' && !isspace((unsigned char)*p))
-            p++;
-
-        if (*p)
-        {
-            *p = '\0';
-            p++;
-        }
-    }
-
-    /* ── 第 3 个词：吃掉剩下的整段，只去掉首尾空白 ── */
-    while (*p && isspace((unsigned char)*p))
-        p++;
-
-    if (*p != '\0')
-    {
-        char *end;
-
-        output[count++] = p;
-
-        end = p + strlen(p);
-        while (end > p && isspace((unsigned char)end[-1]))
-            end--;
-        *end = '\0';
-    }
-
-    return count;
-}
-int kvs_rbtree_protocol(char *msg, char *response)
-{
-    char *tokens[16] = {0};
-    int count = rb_split_command(msg, tokens);
-    if (count == 0 || tokens[0] == NULL) // 空输入保护
-    {
-        sprintf(response, "ERROR\n");
-        return strlen(response);
-    }
-    char *command = tokens[0];
-
-    if (strcmp(command, "SET") == 0)
-    {
-
-        if (count < 3 || tokens[1] == NULL || tokens[2] == NULL)
-        {
-            sprintf(response, "INVALID\n");
-            return strlen(response);
-        }
-        rbtree_node *node = RBTREE_search(T, tokens[1]);
-        if (node == NULL)
-        {
-            node = (rbtree_node *)kv_malloc(sizeof(rbtree_node));
-            if (node == NULL)
-            {
-                sprintf(response, "ERROR\n");
-                return strlen(response);
-            }
-            memset(node, 0, sizeof(rbtree_node));
-            node->key = kv_malloc(strlen(tokens[1]) + 1);
-            node->value = kv_malloc(strlen(tokens[2]) + 1);
-            if (node->key == NULL || node->value == NULL)
-            {
-                kv_free(node->key);
-                kv_free(node->value);
-                kv_free(node);
-                sprintf(response, "ERROR\n");
-                return strlen(response);
-            }
-
-            strcpy(node->key, tokens[1]);
-            strcpy(node->value, tokens[2]);
-            if (RBTREE_insert(T, node) != 0)
-            {
-                kv_free(node->key);
-                kv_free(node->value);
-                kv_free(node);
-                sprintf(response, "WRONG\n");
-                return strlen(response);
-            }
-            sprintf(response, "OK\n");
-            return strlen(response);
-        }
-        else // if (node != NULL)
-        {
-            char *new_value = kv_malloc(strlen(tokens[2]) + 1);
-            if (new_value == NULL)
-            {
-                sprintf(response, "ERROR\n");
-                return strlen(response);
-            }
-
-            strcpy(new_value, tokens[2]);
-
-            kv_free(node->value);
-            node->value = new_value;
-            sprintf(response, "OK\n");
-            return strlen(response);
-        }
-    }
-    if (strcmp(command, "GET") == 0)
-    {
-        if (count < 2 || tokens[1] == NULL)
-        {
-            sprintf(response, "INVALID\n");
-            return strlen(response);
-        }
-        char *key = tokens[1];
-        rbtree_node *node = RBTREE_search(T, key);
-        if (node == NULL)
-        {
-            sprintf(response, "INEXIST\n");
-            return strlen(response);
-        }
-        char *value = node->value;
-        sprintf(response, "%s\n", value);
-        return strlen(response);
-    }
-    if (strcmp(command, "DEL") == 0)
-    {
-        if (count < 2 || tokens[1] == NULL)
-        {
-            sprintf(response, "ERROR\n");
-            return strlen(response);
-        }
-        char *key = tokens[1];
-        rbtree_node *node = RBTREE_search(T, key);
-        if (node == NULL)
-        {
-            sprintf(response, "INEXIST\n");
-            return strlen(response);
-        }
-        char *tempkey = node->key;
-        char *tempvalue = node->value;
-        int res = RBTREE_delete(T, key);
-        if (res < 0)
-        {
-            sprintf(response, "ERROR\n");
-            return strlen(response);
-        }
-        kv_free(tempkey);
-        kv_free(tempvalue);
-        sprintf(response, "OK\n");
-        return strlen(response);
-    }
-    if (strcmp(command, "MOD") == 0)
-    {
-        if (count < 3 || tokens[1] == NULL || tokens[2] == NULL)
-        {
-            sprintf(response, "INVALID\n");
-            return strlen(response);
-        }
-        char *key = tokens[1];
-        rbtree_node *node = RBTREE_search(T, key);
-        if (node == NULL)
-        {
-            sprintf(response, "INEXIST\n");
-            return strlen(response);
-        }
-        char *new_value = kv_malloc(strlen(tokens[2]) + 1);
-        if (new_value == NULL)
-        {
-            sprintf(response, "ERROR\n");
-            return strlen(response);
-        }
-
-        strcpy(new_value, tokens[2]);
-
-        kv_free(node->value);
-        node->value = new_value;
-        sprintf(response, "OK\n");
-        return strlen(response);
-    }
-    if (strcmp(command, "EXIST") == 0)
-    {
-        if (count < 2 || tokens[1] == NULL)
-        {
-            sprintf(response, "INVALID\n");
-            return strlen(response);
-        }
-        char *key = tokens[1];
-        rbtree_node *node = RBTREE_search(T, key);
-        if (node == NULL)
-        {
-            sprintf(response, "NO\n");
-            return strlen(response);
-        }
-        sprintf(response, "YES\n");
-        return strlen(response);
-    }
-    sprintf(response, "INVALID\n");
-    return strlen(response);
-}
 /* 中序遍历：左 → 根 → 右 */
 static int rb_walk(rbtree *t, rbtree_node *x, kv_visit_fn fn, void *arg)
 {
@@ -730,4 +524,133 @@ int kvs_rbtree_foreach(kv_visit_fn fn, void *arg)
         return -1;
 
     return rb_walk(T, T->root, fn, arg);
+}
+
+
+//
+/* 拷一份进引擎自己的内存：rbtree 不帮你拷 */
+static char *rb_strdup(const char *s, size_t n)
+{
+    char *p = (char *)kv_malloc(n + 1);
+    if (p == NULL) return NULL;
+    memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
+}
+
+int kvs_rbtree_exec(int argc, char **argv, size_t *argvlen,
+                    char *response, int conn_fd)
+{
+    (void)conn_fd;
+
+    if (argc < 1 || argvlen[0] == 0)
+        return kv_reply(response, "-INVALID\r\n", 10);
+
+    /* ── SET：存在就换 value，不存在就建节点 ── */
+    if (strcmp(argv[0], "SET") == 0) {
+        if (argc != 3 || argvlen[1] == 0 || argvlen[2] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        rbtree_node *n = RBTREE_search(T, argv[1]);
+
+        if (n != NULL) {                       /* 已存在：只换 value */
+            char *v = rb_strdup(argv[2], argvlen[2]);
+            if (v == NULL) return kv_reply(response, "-WRONG\r\n", 8);
+
+            kv_free(n->value);
+            n->value = v;
+            return kv_reply(response, "+OK\r\n", 5);
+        }
+
+        /* 新 key：节点、key、value 三份都要自己申请 */
+        rbtree_node *z = (rbtree_node *)kv_malloc(sizeof(rbtree_node));
+        if (z == NULL) return kv_reply(response, "-WRONG\r\n", 8);
+
+        z->key   = rb_strdup(argv[1], argvlen[1]);
+        z->value = rb_strdup(argv[2], argvlen[2]);
+
+        if (z->key == NULL || z->value == NULL) {
+            kv_free(z->key);
+            kv_free(z->value);
+            kv_free(z);
+            return kv_reply(response, "-WRONG\r\n", 8);
+        }
+
+        if (RBTREE_insert(T, z) != 0) {        /* 理论上进不来，保险 */
+            kv_free(z->key);
+            kv_free(z->value);
+            kv_free(z);
+            return kv_reply(response, "-WRONG\r\n", 8);
+        }
+
+        return kv_reply(response, "+OK\r\n", 5);
+    }
+
+    /* ── GET ── */
+    if (strcmp(argv[0], "GET") == 0) {
+        if (argc != 2 || argvlen[1] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        rbtree_node *n = RBTREE_search(T, argv[1]);
+        if (n == NULL)
+            return kv_reply(response, "$-1\r\n", 5);
+
+        size_t vlen = strlen(n->value);
+        int    hn   = snprintf(response, 24, "$%zu\r\n", vlen);
+        if (hn <= 0 || hn >= 24)
+            return kv_reply(response, "-WRONG\r\n", 8);
+
+        memcpy(response + hn, n->value, vlen);
+        memcpy(response + hn + vlen, "\r\n", 2);
+        return hn + (int)vlen + 2;
+    }
+
+    /* ── DEL：delete 只释放节点，key/value 得自己释放 ── */
+    if (strcmp(argv[0], "DEL") == 0) {
+        if (argc != 2 || argvlen[1] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        rbtree_node *n = RBTREE_search(T, argv[1]);
+        if (n == NULL)
+            return kv_reply(response, "-INEXIST\r\n", 10);
+
+        char *k = n->key;          /* 先存下来，delete 之后节点就没了 */
+        char *v = n->value;
+
+        if (RBTREE_delete(T, argv[1]) != 0)
+            return kv_reply(response, "-INEXIST\r\n", 10);
+
+        kv_free(k);
+        kv_free(v);
+
+        return kv_reply(response, "+OK\r\n", 5);
+    }
+
+    /* ── MOD ── */
+    if (strcmp(argv[0], "MOD") == 0) {
+        if (argc != 3 || argvlen[1] == 0 || argvlen[2] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        rbtree_node *n = RBTREE_search(T, argv[1]);
+        if (n == NULL)
+            return kv_reply(response, "-INEXIST\r\n", 10);
+
+        char *v = rb_strdup(argv[2], argvlen[2]);
+        if (v == NULL) return kv_reply(response, "-WRONG\r\n", 8);
+
+        kv_free(n->value);
+        n->value = v;
+        return kv_reply(response, "+OK\r\n", 5);
+    }
+
+    /* ── EXIST ── */
+    if (strcmp(argv[0], "EXIST") == 0) {
+        if (argc != 2 || argvlen[1] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        return kv_reply(response,
+                        RBTREE_search(T, argv[1]) != NULL ? ":1\r\n" : ":0\r\n", 4);
+    }
+
+    return kv_reply(response, "-INVALID\r\n", 10);
 }

@@ -346,154 +346,77 @@ int hashmap_last_error(const hashmap *m)
 
 
 ///////////////////////
-int hash_split_command(char *input, char *output[])
+int kvs_hashmap_exec(int argc, char **argv, size_t *argvlen,
+                      char *response, int conn_fd)
 {
-    int   count = 0;
-    char *p     = input;
+    (void)conn_fd;
 
-    /* ── 前 2 个词：正常按空白切 ── */
-    while (*p && count < 2)
-    {
-        while (*p && isspace((unsigned char)*p))
-            p++;
+    if (argc < 1 || argvlen[0] == 0)
+        return kv_reply(response, "-INVALID\r\n", 10);
 
-        if (*p == '\0')
-            return count;
+    /* ── SET：key、value 都不能为空 ── */
+    if (strcmp(argv[0], "SET") == 0) {
+        if (argc != 3 || argvlen[1] == 0 || argvlen[2] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
 
-        output[count++] = p;
+        if (hashmap_put(hash, argv[1], argv[2]) < 0)
+            return kv_reply(response, "-WRONG\r\n", 8);
 
-        while (*p != '\0' && !isspace((unsigned char)*p))
-            p++;
-
-        if (*p)
-        {
-            *p = '\0';
-            p++;
-        }
+        return kv_reply(response, "+OK\r\n", 5);
     }
 
-    /* ── 第 3 个词：吃掉剩下的整段，只去掉首尾空白 ── */
-    while (*p && isspace((unsigned char)*p))
-        p++;
+    /* ── GET：key 不能为空 ── */
+    if (strcmp(argv[0], "GET") == 0) {
+        if (argc != 2 || argvlen[1] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
 
-    if (*p != '\0')
-    {
-        char *end;
+        char *v = hashmap_get(hash, argv[1]);
+        if (v == NULL)
+            return kv_reply(response, "$-1\r\n", 5);
 
-        output[count++] = p;
+        size_t vlen = strlen(v);
+        int    hn   = snprintf(response, 24, "$%zu\r\n", vlen);
+        if (hn <= 0 || hn >= 24)
+            return kv_reply(response, "-WRONG\r\n", 8);
 
-        end = p + strlen(p);
-        while (end > p && isspace((unsigned char)end[-1]))
-            end--;
-        *end = '\0';
-    }
-
-    return count;
-}
-int kvs_hash_protocol(char *msg, char *response)
-{
-    char *tokens[16] = {0};
-    int count = hash_split_command(msg, tokens);
-    if (count == 0 || tokens[0] == NULL) // 空输入保护
-    {
-        sprintf(response, "ERROR\n");
-        return strlen(response);
-    }
-    char *command = tokens[0];
-        if (strcmp(command, "SET") == 0)
-    {
-
-        if (count < 3 || tokens[1] == NULL || tokens[2] == NULL)
-        {
-            sprintf(response, "INVALID\n");
-            return strlen(response);
-        }
-        int rc=hashmap_put(hash,tokens[1],tokens[2]);
-        if(rc<0)
-        {
-            sprintf(response,"WRONG\n");
-            return strlen(response);
-        }
-        sprintf(response,"OK\n");
-        return strlen(response);
-    }
-    if (strcmp(command, "GET") == 0)
-    {
-        if (count < 2 || tokens[1] == NULL)
-        {
-            sprintf(response, "INVALID\n");
-            return strlen(response);
-        }
-        char *key = tokens[1];
-        char* get = hashmap_get(hash, key);
-        if (get == NULL)
-        {
-            sprintf(response, "INEXIST\n");
-            return strlen(response);
-        }
-        
-        sprintf(response, "%s\n", get);
-        return strlen(response);
-    }
-    if (strcmp(command, "DEL") == 0)
-    {
-        if (count < 2 || tokens[1] == NULL)
-        {
-            sprintf(response, "INVALID\n");
-            return strlen(response);
-        }
-        char *key = tokens[1];
-        int res=hashmap_remove(hash,key);   /* 1 = 删除成功, 0 = key 不存在 */
-        if(res==0)
-        {
-            sprintf(response, "INEXIST\n");
-            return strlen(response);            
-        }
-        sprintf(response, "OK\n");
-        return strlen(response);
-    }
-    if (strcmp(command, "MOD") == 0)
-    {
-    if (count < 3 || tokens[1] == NULL || tokens[2] == NULL)
-    {
-        strcpy(response, "INVALID\n");
-        return (int)strlen(response);
+        memcpy(response + hn, v, vlen);
+        memcpy(response + hn + vlen, "\r\n", 2);
+        return hn + (int)vlen + 2;
     }
 
-    if (!hashmap_contains(hash, tokens[1]))
-    {
-        strcpy(response, "INEXIST\n");
-        return (int)strlen(response);
+    /* ── DEL ── */
+    if (strcmp(argv[0], "DEL") == 0) {
+        if (argc != 2 || argvlen[1] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        if (hash_remove(hash, argv[1]) == 0)
+            return kv_reply(response, "-INEXIST\r\n", 10);
+
+        return kv_reply(response, "+OK\r\n", 5);
     }
 
-    if (hashmap_put(hash, tokens[1], tokens[2]) < 0)
-    {
-        strcpy(response, "ERROR\n");
-        return (int)strlen(response);
+    /* ── MOD：key、value 都不能为空 ── */
+    if (strcmp(argv[0], "MOD") == 0) {
+        if (argc != 3 || argvlen[1] == 0 || argvlen[2] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        if (!hashmap_contains(hash, argv[1]))
+            return kv_reply(response, "-INEXIST\r\n", 10);
+
+        if (hashmap_put(hash, argv[1], argv[2]) < 0)
+            return kv_reply(response, "-WRONG\r\n", 8);
+
+        return kv_reply(response, "+OK\r\n", 5);
     }
 
-    strcpy(response, "OK\n");
-    return (int)strlen(response);
+    /* ── EXIST ── */
+    if (strcmp(argv[0], "EXIST") == 0) {
+        if (argc != 2 || argvlen[1] == 0)
+            return kv_reply(response, "-INVALID\r\n", 10);
+
+        return kv_reply(response,
+                        hashmap_contains(hash, argv[1]) ? ":1\r\n" : ":0\r\n", 4);
     }
-    if (strcmp(command, "EXIST") == 0)
-    {
-        if (count < 2 || tokens[1] == NULL)
-        {
-            sprintf(response, "INVALID\n");
-            return strlen(response);
-        }
-        int flag=hashmap_contains(hash,tokens[1]);
-        if(flag>0)
-        {
-        sprintf(response, "YES\n");
-        return strlen(response);
-        }
-        else
-        {
-            sprintf(response,"NO\n");
-            return strlen(response);
-        }
-    }
-    sprintf(response, "INVALID\n");
-    return strlen(response);
+
+    return kv_reply(response, "-INVALID\r\n", 10);
 }
