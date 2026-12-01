@@ -179,13 +179,13 @@ int main(void)
 
     /* ── 按模式决定读哪份文件 ── */
     if (incremental) {
-        if (kv_load(AOF_FILE, protocol) != 0) {
+        if (kv_load_mmap(SNAPSHOT, protocol) != 0) {
             log_error("加载 AOF 失败: %s", AOF_FILE);
             return -1;
         }
         log_info("已加载 AOF %s", AOF_FILE);
     } else {
-        if (kv_load(SNAPSHOT, protocol) != 0) {
+        if (kv_load_mmap(SNAPSHOT, protocol) != 0) {
             log_error("加载快照失败: %s", SNAPSHOT);
             return -1;
         }

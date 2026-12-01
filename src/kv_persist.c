@@ -8,6 +8,10 @@
 #include "kvbuf.h"
 #include "kv_foreach.h"
 #include "kv_repl.h"
+#include <fcntl.h>       /* open  */
+#include <sys/mman.h>    /* mmap / munmap */
+#include <sys/stat.h>    /* fstat */
+#include "kvlog.h"       /* log_info / log_warn / log_error */
 
 static FILE *g_aof_fp = NULL;
 static int   g_aof_file_on = 0;  
@@ -175,5 +179,68 @@ int kv_load(const char *path, kv_handler_fn handler)
     kvbuf_destroy(&rbuf);
     kvbuf_destroy(&sbuf);
     fclose(fp);
+    return rc;
+}
+
+int kv_load_mmap(const char *path, kv_handler_fn handler)
+{
+    int         fd;
+    struct stat st;
+    char       *p;
+    size_t      len;
+    kvbuf       rbuf, sbuf;
+    int         rc = 0;
+
+    fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        if (errno == ENOENT)
+            return 0;                       /* 没文件 = 空数据集 */
+        log_error("kv_load_mmap: 打不开 %s: %s", path, strerror(errno));
+        return -1;
+    }
+
+    if (fstat(fd, &st) != 0) //st用来接收文件信息
+    {
+        log_error("kv_load_mmap: fstat %s 失败: %s", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+
+    if (st.st_size <= 0) {                  /* 空文件 = 空数据集 */
+        close(fd);
+        return 0;
+    }
+
+    len = (size_t)st.st_size;
+
+    p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    if (p == MAP_FAILED) {
+        log_warn("mmap 失败(%s)，回退到 read()", strerror(errno));
+        close(fd);
+        return kv_load(path, handler);      /*  回退路径 */
+    }
+
+    /* 造一个"假 kvbuf"指向映射区 —— 后面不能 destroy 它 */
+    rbuf.p   = p;
+    rbuf.len = len;
+    rbuf.cap = len;
+
+    kvbuf_init(&sbuf);
+
+    /* conn_fd 传 -1：不在任何连接上下文里 */
+    if (kvbuf_process(&rbuf, &sbuf, handler, -1) != 0)
+        rc = -1;
+
+    /* 文件尾部有残缺记录必须报出来，不能静默当成功 */
+    if (rc == 0 && rbuf.len > 0) {
+        log_error("kv_load_mmap: %s 末尾有 %zu 字节不完整", path, rbuf.len);
+        rc = -1;
+    }
+
+    kvbuf_destroy(&sbuf);       /* 这个要释放 */
+    munmap(p, len);             /* 这块不归 malloc 管，用 munmap */
+    close(fd);
+
+    log_info("已 mmap 加载 %s（%zu 字节）", path, len);
     return rc;
 }
