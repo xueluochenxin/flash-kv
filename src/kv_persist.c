@@ -12,9 +12,75 @@
 #include <sys/mman.h>    /* mmap / munmap */
 #include <sys/stat.h>    /* fstat */
 #include "kvlog.h"       /* log_info / log_warn / log_error */
-
-static FILE *g_aof_fp = NULL;
+#include <liburing.h>
 static int   g_aof_file_on = 0;  
+static struct io_uring g_ring;
+static int g_fd    = -1;
+static int g_ready = 0;
+
+int kv_uring_open(const char *path)
+{
+
+    if (io_uring_queue_init(64, &g_ring, 0) != 0) {
+        log_warn("io_uring_queue_init 失败(%s)", strerror(errno));
+        return -1;                       /* 内核不支持/被禁 → 调用方回退 */
+    }
+
+    g_fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (g_fd < 0) {
+        log_warn("io_uring 用的 fd 打不开: %s", strerror(errno));
+        io_uring_queue_exit(&g_ring);
+        return -1;
+    }
+
+    g_ready = 1;
+    return 0;
+}
+int kv_uring_append(const char *buf, size_t len)
+{
+    if (!g_ready)
+        return -1;
+
+    size_t off = 0;
+
+    while (off < len) {
+        struct io_uring_sqe *sqe = io_uring_get_sqe(&g_ring);
+        if (sqe == NULL)
+            return -1;
+
+        /* offset 传 -1：用文件当前偏移；配合 O_APPEND 就是追加写 */
+        io_uring_prep_write(sqe, g_fd, buf + off,
+                            (unsigned)(len - off), (unsigned long long)-1);
+
+        if (io_uring_submit(&g_ring) < 0)
+            return -1;
+
+        struct io_uring_cqe *cqe = NULL;
+        if (io_uring_wait_cqe(&g_ring, &cqe) < 0)
+            return -1;
+
+        int res = cqe->res;
+        io_uring_cqe_seen(&g_ring, cqe);
+
+        if (res <= 0)
+            return -1;                   /* 负数是错误码；0 表示没写进去 */
+
+        off += (size_t)res;
+    }
+    return 0;
+}
+
+void kv_uring_close(void)
+{
+    if (!g_ready)
+        return;
+
+    io_uring_queue_exit(&g_ring);
+    close(g_fd);
+    g_fd    = -1;
+    g_ready = 0;
+}
+
 /* ── AOF 写入：一条写命令的原始字节，两个目的地 ──
    本地文件（主节点重启恢复）+ 所有从节点（主从同步）。 */
 static void aof_append(const char *raw, size_t len)
@@ -22,45 +88,32 @@ static void aof_append(const char *raw, size_t len)
     if (len == 0)
         return;
 
-    /* 目的地 1：本地文件（按模式决定写不写） */
-    if (g_aof_file_on && g_aof_fp != NULL) {
-        fwrite(raw, 1, len, g_aof_fp);
-        fflush(g_aof_fp);      /* kill -9 时数据还在内核页缓存里 */
+    if (g_aof_file_on) {
+        if (kv_uring_append(raw, len) != 0)
+            log_error("AOF 写入失败: %s", strerror(errno));
     }
 
-    /* 目的地 2：从节点（永远做，和持久化模式无关） */
-    kv_repl_broadcast(raw, len);
+    kv_repl_broadcast(raw, len);      /* 第二个目的地：从节点 */
 }
 
 int kv_write_hook_init(const char *aof_path, int enable_file)
 {
-    kv_set_aof_hook(aof_append);          /* 钩子永远注册 */
+    kv_set_aof_hook(aof_append);      /* 钩子永远注册（广播靠它） */
 
     g_aof_file_on = enable_file;
     if (!enable_file)
-        return 0;
+        return 0;                     /* 全量模式：只广播、不落盘 */
 
-    g_aof_fp = fopen(aof_path, "ab");
-    return (g_aof_fp != NULL) ? 0 : -1;
-}
-
-
-
-int kv_aof_truncate(void)
-{
-    if (g_aof_fp != NULL) {
-        fclose(g_aof_fp);             /* fclose 内部会 fflush */
-        g_aof_fp = NULL;
+    if (kv_uring_open(aof_path) != 0) {
+        log_error("io_uring 初始化失败（需要内核 ≥ 5.1 且允许 io_uring）");
+        return -1;
     }
 
-    FILE *fp = fopen(AOF_FILE, "wb"); /* "w" 打开即截断为 0 字节 */
-    if (fp == NULL)
-        return -1;
-    fclose(fp);
-
-    g_aof_fp = fopen(AOF_FILE, "ab"); /* 重新进入追加模式 */
-    return (g_aof_fp != NULL) ? 0 : -1;
+    log_info("AOF 落盘引擎: io_uring");
+    return 0;
 }
+
+
 
 /* ── 遍历回调：把一条 kv 写成 SETB 命令 ──
    为什么用 SETB 而不是 SET：value 里可能有换行，只有带长度的格式才不会被撑破。 */

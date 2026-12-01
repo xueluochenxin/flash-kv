@@ -16,10 +16,12 @@ int kv_load(const char *path, kv_handler_fn handler);
 
 int kv_write_hook_init(const char *aof_path, int enable_file);
 
-/* 清空 AOF，重新进入追加状态（SAVE 成功后调用） */
-int kv_aof_truncate(void);
 
 //mmap
 int kv_load_mmap(const char *path, kv_handler_fn handler);
+//io_uring 落盘
+int  kv_uring_open(const char *path);
+int  kv_uring_append(const char *buf, size_t len);
+void kv_uring_close(void);
 
 #endif /* KV_PERSIST_H */

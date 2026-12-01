@@ -10,20 +10,17 @@
 #include "kv_persist.h" /* kv_dump / kv_load / kv_aof_open */
 #include "kv_repl.h"    /* kv_repl_master_init / kv_repl_slave_start / kv_repl_is_slave */
 #include "kv_conf.h"
-// static FILE *g_aof_fp = NULL;
+
 /////////////////////////////////////////////** */////////////////////////////////////////////
 
-#define REACTOR 1
-#define PROACTOR 2
-#define NTYCO 3
+
 
 #define ARRAY_S 1
 #define RBTREE_S 2
 #define HASH_S 3
 #define SKIPLIST_S 4
 
-/* 由 Makefile 用 -DNET_ENGINE=... / -DSTORE_ENGINE=... 指定；
-   如果直接 gcc 编译没带 -D，就回退到这里的默认值 */
+
 #ifndef NET_ENGINE
 #define NET_ENGINE NTYCO
 #endif
@@ -32,18 +29,13 @@
 #define STORE_ENGINE SKIPLIST_S
 #endif
 
-#if NET_ENGINE == REACTOR
 
-#include "reactor.h"
 
-#elif NET_ENGINE == PROACTOR
 
-#include "proactor.h"
 
-#elif NET_ENGINE == NTYCO
+
 
 #include "coroutinue.h"
-#endif
 
 #if STORE_ENGINE == ARRAY_S
 #include "array.h"
@@ -82,7 +74,6 @@ int protocol(int argc, char **argv, size_t *argvlen, char *response, int conn_fd
         if (kv_dump(SNAPSHOT) != 0)
             return kv_reply(response, "-WRONG\r\n", 8);
 
-        //kv_aof_truncate();
         return kv_reply(response, "+OK\r\n", 5);
     }
 
@@ -199,12 +190,7 @@ int main(void)
     }
 
     kv_repl_master_init();          /* 注册 SYNC 钩子 */
-#if (NET_ENGINE == REACTOR)
 
-    reactor_start(conf.master.listen_port, protocol);
-#elif (NET_ENGINE == PROACTOR)
-    proactor_start(conf.master.listen_port, protocol);
-#elif NET_ENGINE == NTYCO
     coroutinue_start(conf.master.listen_port, protocol);
 #endif
 
@@ -220,4 +206,3 @@ int main(void)
     kv_mempool_destroy();
     return 0;
 }
-#endif

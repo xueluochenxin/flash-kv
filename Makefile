@@ -1,10 +1,24 @@
-#    make                   默认 ntyco + skiplist，产出两个二进制
-#    make NET=reactor       换网络层（从节点只支持 ntyco）
-#    make STORE=HASH_S      换存储引擎（将来改成运行期可选，此项仅作默认值）
-#    make test              编译 test/ 下所有 test_*.c
-#    make clean             删全部产物
-CC ?=gcc
+# ════════════════════════════════════════════════════════════════
+#  kvstore —— 纯 C 的 TCP KV 存储服务器
+#
+#  用法：
+#    make                      默认 SKIPLIST_S，产出 flash_kv 和 flash_kv_slave
+#    make STORE=HASH_S         换存储引擎（ARRAY_S / RBTREE_S / HASH_S / SKIPLIST_S）
+#    make test                 编译 test/ 下所有 test_*.c
+#    make clean                删全部产物
+#
+#  ⚠️ 换 STORE 之前必须先 make clean：
+#     make 只看文件时间戳，不知道你改了变量，会认为"已是最新"什么都不做。
+#
+#  网络层：只用 ntyco。
+#          reactor / proactor 已移到 legacy/net/，不参与构建。
+#  持久化：落盘走 io_uring（需要 liburing-dev），加载走 mmap。
+# ════════════════════════════════════════════════════════════════
+
+CC     ?= gcc
 CFLAGS ?= -std=gnu11 -g -O0 -Wall -Wextra
+
+# ── 目录 ──────────────────────────────────────────────────────
 SRC_DIR     := src
 NET_DIR     := src/net
 DS_DIR      := data_structure_src
@@ -13,32 +27,17 @@ NTYCO_DIR   := ntyco
 INCLUDE_DIR := include
 SLAVE_DIR   := secondary_node
 TEST_DIR    := test
+
 CPPFLAGS += -I. -I$(INCLUDE_DIR) -I$(SRC_DIR) -I$(NET_DIR) \
             -I$(DS_DIR) -I$(INFRA_DIR) -I$(NTYCO_DIR)
 
+# ── 网络层：只有 ntyco ────────────────────────────────────────
+NET_SRC   := $(NET_DIR)/coroutinue.c
+NTYCO_SRC := $(NTYCO_DIR)/nty_coroutine.c $(NTYCO_DIR)/nty_schedule.c \
+             $(NTYCO_DIR)/nty_epoll.c     $(NTYCO_DIR)/nty_socket.c
+NET_LIBS  := -lpthread -ldl
 
-NET ?= ntyco
-
-ifeq ($(NET),ntyco)
-  NET_SRC    := $(NET_DIR)/coroutinue.c
-  NTYCO_SRC  := $(NTYCO_DIR)/nty_coroutine.c $(NTYCO_DIR)/nty_schedule.c \
-                $(NTYCO_DIR)/nty_epoll.c     $(NTYCO_DIR)/nty_socket.c
-  NET_LIBS   := -lpthread -ldl
-  NET_ENGINE := NTYCO
-else ifeq ($(NET),reactor)
-  NET_SRC    := $(NET_DIR)/reactor.c
-  NTYCO_SRC  :=
-  NET_LIBS   := -lpthread -ldl
-  NET_ENGINE := REACTOR
-else ifeq ($(NET),proactor)
-  NET_SRC    := $(NET_DIR)/proactor.c
-  NTYCO_SRC  :=
-  NET_LIBS   := -lpthread -ldl -luring
-  NET_ENGINE := PROACTOR
-else
-  $(error NET 只能是 ntyco / reactor / proactor，当前是 "$(NET)")
-endif
-
+# ── 存储引擎四选一（编译期选，靠 -DSTORE_ENGINE 分发）──────────
 STORE ?= SKIPLIST_S
 STORE_VALID := ARRAY_S RBTREE_S HASH_S SKIPLIST_S
 
@@ -47,37 +46,48 @@ ifeq ($(filter $(STORE),$(STORE_VALID)),)
 endif
 
 # ── 源码分组：按"换个项目还能不能用"分，不按功能分 ──────────────
-DS_SRC    := $(DS_DIR)/array.c $(DS_DIR)/RBTREE.c \
+DS_SRC    := $(DS_DIR)/array.c   $(DS_DIR)/RBTREE.c \
              $(DS_DIR)/hashmap.c $(DS_DIR)/skiplist.c
 INFRA_SRC := $(INFRA_DIR)/kvmemctl.c
-APP_SRC   := $(SRC_DIR)/kvbuf.c $(SRC_DIR)/kv_persist.c $(SRC_DIR)/kv_repl.c\
-             $(SRC_DIR)/kvlog.c $(SRC_DIR)/kv_conf.c
+APP_SRC   := $(SRC_DIR)/kvbuf.c   $(SRC_DIR)/kv_persist.c \
+             $(SRC_DIR)/kv_repl.c $(SRC_DIR)/kvlog.c \
+             $(SRC_DIR)/kv_conf.c
 
 COMMON_SRC := $(SRC_DIR)/flash_kvstore.c $(APP_SRC) $(NET_SRC) $(NTYCO_SRC) \
               $(DS_SRC) $(INFRA_SRC)
 
-
 HDRS := $(wildcard $(INCLUDE_DIR)/*.h $(SRC_DIR)/*.h $(NET_DIR)/*.h \
                    $(DS_DIR)/*.h $(INFRA_DIR)/*.h $(NTYCO_DIR)/*.h)
 
-CPPFLAGS += -DNET_ENGINE=$(NET_ENGINE) -DSTORE_ENGINE=$(STORE)
+# NET_ENGINE 暂时留着：kv_repl.c / flash_kvstore.c / slave_main.c 里
+# 还有 #if NET_ENGINE == NTYCO 的分支。等那些条件编译删干净了，
+# 这一行就可以去掉。
+CPPFLAGS += -DNET_ENGINE=NTYCO -DSTORE_ENGINE=$(STORE)
 
 TARGET       := flash_kv
 SLAVE_TARGET := flash_kv_slave
-LDLIBS       += $(NET_LIBS)
+
+# -luring：持久化落盘（io_uring）的硬依赖，没装 liburing-dev 会链接失败
+LDLIBS += $(NET_LIBS) -luring
+
 all: $(TARGET) $(SLAVE_TARGET)
+
+# ── 主节点 ────────────────────────────────────────────────────
 $(TARGET): $(COMMON_SRC) $(HDRS)
-	@echo "== 构建主节点   网络层=$(NET)  存储层=$(STORE) =="
+	@echo "== 构建主节点   存储层=$(STORE) =="
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(COMMON_SRC) -o $@ $(LDLIBS)
 	@echo "== 完成 $@ =="
 
-# ── 从节点：同一份代码 + -DKV_SLAVE_BUILD，产物落在 secondary_node/ ──
+# ── 从节点：同一份代码 + -DKV_SLAVE_BUILD ─────────────────────
+#    -D 让 flash_kvstore.c 里的 main 不参与编译，
+#    入口改由 secondary_node/slave_main.c 提供。
 $(SLAVE_TARGET): $(SLAVE_DIR)/slave_main.c $(COMMON_SRC) $(HDRS)
-	@mkdir -p $(SLAVE_DIR)
-	@echo "== 构建从节点   网络层=$(NET)  存储层=$(STORE) =="
+	@echo "== 构建从节点   存储层=$(STORE) =="
 	$(CC) $(CFLAGS) $(CPPFLAGS) -DKV_SLAVE_BUILD \
 	      $(SLAVE_DIR)/slave_main.c $(COMMON_SRC) -o $@ $(LDLIBS)
 	@echo "== 完成 $@ =="
+
+# ── 测试：只编 test/test_*.c，产物落在 test/ ──────────────────
 TEST_SRCS := $(wildcard $(TEST_DIR)/test_*.c)
 TEST_BINS := $(TEST_SRCS:.c=)
 
@@ -91,8 +101,3 @@ clean:
 	rm -f $(TARGET) $(SLAVE_TARGET) $(TEST_BINS)
 
 .PHONY: all test clean
-
-
-
-
-
