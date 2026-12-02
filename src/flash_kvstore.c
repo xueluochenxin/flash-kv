@@ -170,7 +170,7 @@ int main(void)
 
     /* ── 按模式决定读哪份文件 ── */
     if (incremental) {
-        if (kv_load_mmap(SNAPSHOT, protocol) != 0) {
+        if (kv_load_mmap(AOF_FILE, protocol) != 0) {
             log_error("加载 AOF 失败: %s", AOF_FILE);
             return -1;
         }
@@ -192,7 +192,7 @@ int main(void)
     kv_repl_master_init();          /* 注册 SYNC 钩子 */
 
     coroutinue_start(conf.master.listen_port, protocol);
-#endif
+
 
 #if (STORE_ENGINE == ARRAY_S)
     kv_array_distory(kv_array);
@@ -206,3 +206,4 @@ int main(void)
     kv_mempool_destroy();
     return 0;
 }
+#endif

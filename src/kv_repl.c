@@ -133,7 +133,7 @@ int kv_repl_is_slave_fd(int fd)
 }
 
 /*网络层协议判断*/
-#if NET_ENGINE == NTYCO
+
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include "coroutinue.h"
@@ -225,16 +225,3 @@ int kv_repl_slave_start(const char *master_ip, int master_port,
 
 int kv_repl_is_slave(void) { return g_is_slave; }
 
-#else  /* ══════ 非协程层：全部空实现，保证编译通过 ══════ */
-
-int kv_repl_slave_start(const char *ip, int port, kv_handler_fn handler)
-{
-    (void)ip; (void)port; (void)handler;
-    fprintf(stderr, "[repl] 主从同步只在 NET=ntyco 下可用\n");
-    return -1;
-}
-
-int kv_repl_is_slave(void) { return 0; }
-
-
-#endif /* NET_ENGINE == NTYCO */
