@@ -204,6 +204,7 @@ int main(void)
     skiplist_destroy(sl);
 #endif
     kv_mempool_destroy();
+    kv_uring_close(); 
     return 0;
 }
 #endif

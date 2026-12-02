@@ -193,3 +193,18 @@ $-1\r\n              不存在
 //kvbuf process 
 语法错误（帧坏了）	找不到 \r\n、数字不是十进制、argc 越界、数据后不是 \r\n、len 越界	回 -INVALID\r\n 然后断开连接
 语义错误（帧是好的，命令不对）	未知命令、参数个数不对	回 -INVALID\r\n，连接继续
+
+//                    ┌─────────── 主节点 ───────────┐
+客户端 ──TCP──▶ ①rbuf ──▶ kvbuf_process ──┬──▶ aof_append ──▶ io_uring ══▶ AOF 文件
+                                          │        └──▶ broadcast ──▶ ③q/④pend ══▶ 从节点
+                                          │
+                                          ├──▶ ⑤g_argbuf（拆参数）
+                                          │
+                                          └──▶ protocol ──▶ 引擎（内存）
+                                                    │
+                                                    ├─ SAVE ──▶ ⑥1MB 块 ──▶ io_uring ══▶ snapshot
+                                                    └─ SYNC ──▶ ⑦整份数据 ──▶ kv_net_push ══▶ 从节点
+
+                    ┌─────────── 从节点 ───────────┐
+主节点 ══▶ ⑩rbuf ──▶ kvbuf_process ──▶ ⑤g_argbuf ──▶ protocol ──▶ 引擎（内存）
+                                        （不写盘、不广播）
