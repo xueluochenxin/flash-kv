@@ -2,9 +2,10 @@
 #  kvstore —— 纯 C 的 TCP KV 存储服务器
 #
 #  用法：
-#    make                      默认 SKIPLIST_S，产出 flash_kv 和 flash_kv_slave
+#    make                      默认 SKIPLIST_S，产出两个二进制 + 三个 testcase
 #    make STORE=HASH_S         换存储引擎（ARRAY_S / RBTREE_S / HASH_S / SKIPLIST_S）
-#    make test                 编译 test/ 下所有 test_*.c
+#    make flash_kv             只编主节点（快速迭代时用）
+#    make test                 只编 test/ 下的 testcase
 #    make clean                删全部产物
 #
 #  ⚠️ 换 STORE 之前必须先 make clean：
@@ -70,7 +71,17 @@ SLAVE_TARGET := flash_kv_slave
 # -luring：持久化落盘（io_uring）的硬依赖，没装 liburing-dev 会链接失败
 LDLIBS += $(NET_LIBS) -luring
 
-all: $(TARGET) $(SLAVE_TARGET)
+# ── 测试 ──────────────────────────────────────────────────────
+# 只认 testcase*.c —— 避免把 common.c 也当成一个可执行目标
+TEST_SRCS := $(wildcard $(TEST_DIR)/testcase*.c)
+TEST_BINS := $(TEST_SRCS:.c=)
+
+# 所有 testcase 共用这两份：公共层 + 配置解析
+TEST_DEPS := $(TEST_DIR)/common.c $(TEST_DIR)/common.h \
+             $(SRC_DIR)/kv_conf.c $(INCLUDE_DIR)/kv_conf.h
+
+# ── 默认目标：两个二进制 + 全部 testcase（需求要求"随 make 一起编译"）──
+all: $(TARGET) $(SLAVE_TARGET) $(TEST_BINS)
 
 # ── 主节点 ────────────────────────────────────────────────────
 $(TARGET): $(COMMON_SRC) $(HDRS)
@@ -87,15 +98,14 @@ $(SLAVE_TARGET): $(SLAVE_DIR)/slave_main.c $(COMMON_SRC) $(HDRS)
 	      $(SLAVE_DIR)/slave_main.c $(COMMON_SRC) -o $@ $(LDLIBS)
 	@echo "== 完成 $@ =="
 
-# ── 测试：只编 test/test_*.c，产物落在 test/ ──────────────────
-TEST_SRCS := $(wildcard $(TEST_DIR)/test_*.c)
-TEST_BINS := $(TEST_SRCS:.c=)
-
+# ── testcase：每个 .c 单独编一个，链接 common.c + kv_conf.c ─────
 test: $(TEST_BINS)
 
-$(TEST_DIR)/%: $(TEST_DIR)/%.c
+$(TEST_DIR)/%: $(TEST_DIR)/%.c $(TEST_DEPS)
 	@echo "== 构建测试 $@ =="
-	$(CC) $(CFLAGS) $(CPPFLAGS) $< -o $@ $(LDLIBS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $< $(TEST_DIR)/common.c $(SRC_DIR)/kv_conf.c \
+	      -o $@ $(LDLIBS)
+	@echo "== 完成 $@ =="
 
 clean:
 	rm -f $(TARGET) $(SLAVE_TARGET) $(TEST_BINS)

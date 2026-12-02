@@ -208,3 +208,8 @@ $-1\r\n              不存在
                     ┌─────────── 从节点 ───────────┐
 主节点 ══▶ ⑩rbuf ──▶ kvbuf_process ──▶ ⑤g_argbuf ──▶ protocol ──▶ 引擎（内存）
                                         （不写盘、不广播）
+
+//
+testcase1.c:链接完毕主节点后发送10w个SET相关的命令,最后SAVE
+testcase2.c:给主节点发送10w个get命令，判断主节点load后数据是否一致。
+然后testcase3.c是给先从节点发送5w个get,判断数据是否一致。 
