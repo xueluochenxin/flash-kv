@@ -212,4 +212,7 @@ $-1\r\n              不存在
 //
 testcase1.c:链接完毕主节点后发送10w个SET相关的命令,最后SAVE
 testcase2.c:给主节点发送10w个get命令，判断主节点load后数据是否一致。
-然后testcase3.c是给先从节点发送5w个get,判断数据是否一致。 
+然后testcase3.c是给再主节点发送5w个数据
+testcase4是给从节点get 15w数据。最后判断是否一致。
+测试顺序就是先开主节点，然后testcase1 ,之后关闭主节点然后testcase2
+之后再链接从节点，然后testcase3 4  
