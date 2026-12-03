@@ -43,10 +43,10 @@ static int skiplist_random_level(const skiplist *s)
 /* 分配一个带 level 层 forward 的新节点 */
 static skiplist_node *skiplist_new_node(int level, KEY_TYPE key, char *value)
 {
-    skiplist_node *n = (skiplist_node *)malloc(sizeof(skiplist_node));
+    skiplist_node *n = (skiplist_node *)kv_malloc(sizeof(skiplist_node));
     if (!n) return NULL;
     n->forward = (skiplist_node **)calloc((size_t)level + 1, sizeof(skiplist_node *));
-    if (!n->forward) { free(n); return NULL; }
+    if (!n->forward) { kv_free(n); return NULL; }
     n->key   = key;
     n->value = value;
     n->level = level;
@@ -100,7 +100,7 @@ static void skiplist_free_nodes(skiplist *s)
         kv_free(x->key);
         kv_free(x->value);
         free(x->forward);
-        free(x);
+        kv_free(x);
         x = next;
     }
     int i;
@@ -115,7 +115,7 @@ void skiplist_destroy(skiplist *s)
     if (!s) return;
     skiplist_free_nodes(s);
     free(s->head->forward);
-    free(s->head);
+    kv_free(s->head);
     free(s);
 }
 
@@ -137,7 +137,7 @@ int skiplist_insert(skiplist *s, KEY_TYPE key, char *value)
 
     if (!s || key == NULL || value == NULL) return -1;
 
-    update = (skiplist_node **)malloc(sizeof(skiplist_node *) * (size_t)s->max_level);
+    update = (skiplist_node **)kv_malloc(sizeof(skiplist_node *) * (size_t)s->max_level);
     if (!update) { s->last_error = SKIPLIST_ERR_OOM; return -1; }
 
     skiplist_find_prev(s, key, update);
@@ -147,14 +147,14 @@ int skiplist_insert(skiplist *s, KEY_TYPE key, char *value)
     if (x && strcmp(x->key, key) == 0) {
         char *value_copy = sl_strdup(value);
         if (value_copy == NULL) {
-            free(update);
+            kv_free(update);
             s->last_error = SKIPLIST_ERR_OOM;
             return -1;
         }
         kv_free(x->value);
         x->value = value_copy;
         s->last_error = SKIPLIST_OK;
-        free(update);
+        kv_free(update);
         return 0;
     }
 
@@ -164,7 +164,7 @@ int skiplist_insert(skiplist *s, KEY_TYPE key, char *value)
     if (new_key == NULL || new_value == NULL) {
         kv_free(new_key);
         kv_free(new_value);
-        free(update);
+        kv_free(update);
         s->last_error = SKIPLIST_ERR_OOM;
         return -1;
     }
@@ -175,7 +175,7 @@ int skiplist_insert(skiplist *s, KEY_TYPE key, char *value)
     if (!nn) {
         kv_free(new_key);
         kv_free(new_value);
-        free(update);
+        kv_free(update);
         s->last_error = SKIPLIST_ERR_OOM;
         return -1;
     }
@@ -192,7 +192,7 @@ int skiplist_insert(skiplist *s, KEY_TYPE key, char *value)
         update[i]->forward[i] = nn;
     }
 
-    free(update);
+    kv_free(update);
     s->size++;
     s->last_error = SKIPLIST_OK;
     return 1;
@@ -203,14 +203,14 @@ int skiplist_erase(skiplist *s, KEY_TYPE key)
     if (!s || key == NULL) return 0;
 
     skiplist_node **update =
-        (skiplist_node **)malloc(sizeof(skiplist_node *) * (size_t)s->max_level);
+        (skiplist_node **)kv_malloc(sizeof(skiplist_node *) * (size_t)s->max_level);
     if (!update) { s->last_error = SKIPLIST_ERR_OOM; return 0; }
 
     skiplist_find_prev(s, key, update);
     skiplist_node *x = update[0]->forward[0];
 
     if (!x || strcmp(x->key, key) != 0) {                 /* 不存在 */
-        free(update);
+        kv_free(update);
         s->last_error = SKIPLIST_ERR_NOTFOUND;
         return 0;
     }
@@ -228,8 +228,8 @@ int skiplist_erase(skiplist *s, KEY_TYPE key)
     kv_free(x->key);
     kv_free(x->value);
     free(x->forward);
-    free(x);
-    free(update);
+    kv_free(x);
+    kv_free(update);
     s->size--;
     s->last_error = SKIPLIST_OK;
     return 1;

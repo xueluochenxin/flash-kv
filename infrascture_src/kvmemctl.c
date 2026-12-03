@@ -6,7 +6,12 @@
 #include <stdio.h>
 /// //
 // 全局变量
-
+#ifdef KV_ALLOC_STDLIB
+void *kv_malloc(size_t size)   { return malloc(size); }
+void  kv_free(void *ptr)       { free(ptr); }
+void  kv_mempool_init(void)    { }
+void  kv_mempool_destroy(void) { }
+#else
 struct kv_mempool_ctl KV_mempool_ctl;
 static const size_t kClassSize[KVP_LEVEL] = {
     16, 32, 64, 128, 256, 512, 1024, 2048, 4096};
@@ -180,3 +185,4 @@ void kv_mempool_destroy(void)
         KV_mempool_ctl.pool[i].freelist = NULL;
 }
 }
+#endif

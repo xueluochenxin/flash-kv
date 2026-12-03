@@ -19,15 +19,15 @@ static int RBTREE_check_rec(rbtree *T, rbtree_node *n, int black_height, int *ou
 
 rbtree *RBTREE_create(void)
 {
-    rbtree *T = (rbtree *)malloc(sizeof(rbtree));
+    rbtree *T = (rbtree *)kv_malloc(sizeof(rbtree));
     if (T == NULL)
         return NULL;
 
     /* FIX:原来写成 (rbtree*)malloc(...) 强转类型错误,应为 rbtree_node* */
-    T->nil = (rbtree_node *)malloc(sizeof(rbtree_node));
+    T->nil = (rbtree_node *)kv_malloc(sizeof(rbtree_node));
     if (T->nil == NULL)
     {
-        free(T);
+        kv_free(T);
         return NULL;
     }
 
@@ -58,8 +58,8 @@ void RBTREE_destroy(rbtree *T)
     if (T == NULL)
         return;
     RBTREE_free_all(T, T->root);
-    free(T->nil);
-    free(T);
+    kv_free(T->nil);
+    kv_free(T);
 }
 
 void rbtree_clear(rbtree *T)

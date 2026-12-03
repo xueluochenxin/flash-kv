@@ -39,11 +39,12 @@ sudo apt install build-essential liburing-dev
 ### 构建
 
 ```bash
-make                       # 产出全部：2 个服务端 + 4 个测试程序
-make STORE=HASH_S          # 换存储引擎（ARRAY_S / RBTREE_S / HASH_S / SKIPLIST_S）
-make flash_kv              # 只编主节点（快速迭代）
-make test                  # 只编测试
-make clean                 # 删全部产物
+make                      默认 SKIPLIST_S + 内存池，一次产出 6 个二进制
+make STORE=HASH_S         换存储引擎（ARRAY_S / RBTREE_S / HASH_S / SKIPLIST_S）
+make ALLOC=stdlib         换内存分配器（pool / stdlib / jemalloc）
+make flash_kv             只编主节点（快速迭代）
+make test                 只编 test/ 下的 testcase
+make clean                删全部产物
 ```
 
 产物：

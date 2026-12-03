@@ -2,17 +2,17 @@
 #  kvstore —— 纯 C 的 TCP KV 存储服务器
 #
 #  用法：
-#    make                      默认 SKIPLIST_S，产出两个二进制 + 三个 testcase
+#    make                      默认 SKIPLIST_S + 内存池，一次产出 6 个二进制
 #    make STORE=HASH_S         换存储引擎（ARRAY_S / RBTREE_S / HASH_S / SKIPLIST_S）
-#    make flash_kv             只编主节点（快速迭代时用）
+#    make ALLOC=stdlib         换内存分配器（pool / stdlib / jemalloc）
+#    make flash_kv             只编主节点（快速迭代）
 #    make test                 只编 test/ 下的 testcase
 #    make clean                删全部产物
 #
-#  ⚠️ 换 STORE 之前必须先 make clean：
+#  ⚠️ 换 STORE 或 ALLOC 之前必须先 make clean：
 #     make 只看文件时间戳，不知道你改了变量，会认为"已是最新"什么都不做。
 #
 #  网络层：只用 ntyco。
-#          reactor / proactor 已移到 legacy/net/，不参与构建。
 #  持久化：落盘走 io_uring（需要 liburing-dev），加载走 mmap。
 # ════════════════════════════════════════════════════════════════
 
@@ -46,6 +46,25 @@ ifeq ($(filter $(STORE),$(STORE_VALID)),)
   $(error STORE 只能是 $(STORE_VALID)，当前是 "$(STORE)")
 endif
 
+# ── 内存分配器三选一（编译期选）─────────────────────────────
+#   pool     : 自研 size-class 内存池（默认）
+#   stdlib   : 直接用 glibc 的 malloc/free
+#   jemalloc : 同上，但链接 jemalloc 接管 malloc/free
+ALLOC ?= pool
+ALLOC_VALID := pool stdlib jemalloc
+
+ifeq ($(filter $(ALLOC),$(ALLOC_VALID)),)
+  $(error ALLOC 只能是 $(ALLOC_VALID)，当前是 "$(ALLOC)")
+endif
+
+ifneq ($(filter $(ALLOC),stdlib jemalloc),)
+  CPPFLAGS += -DKV_ALLOC_STDLIB
+endif
+
+ifeq ($(ALLOC),jemalloc)
+  LDLIBS += -ljemalloc
+endif
+
 # ── 源码分组：按"换个项目还能不能用"分，不按功能分 ──────────────
 DS_SRC    := $(DS_DIR)/array.c   $(DS_DIR)/RBTREE.c \
              $(DS_DIR)/hashmap.c $(DS_DIR)/skiplist.c
@@ -61,8 +80,7 @@ HDRS := $(wildcard $(INCLUDE_DIR)/*.h $(SRC_DIR)/*.h $(NET_DIR)/*.h \
                    $(DS_DIR)/*.h $(INFRA_DIR)/*.h $(NTYCO_DIR)/*.h)
 
 # NET_ENGINE 暂时留着：kv_repl.c / flash_kvstore.c / slave_main.c 里
-# 还有 #if NET_ENGINE == NTYCO 的分支。等那些条件编译删干净了，
-# 这一行就可以去掉。
+# 还有 #if NET_ENGINE == NTYCO 的分支。
 CPPFLAGS += -DNET_ENGINE=NTYCO -DSTORE_ENGINE=$(STORE)
 
 TARGET       := flash_kv
@@ -72,28 +90,24 @@ SLAVE_TARGET := flash_kv_slave
 LDLIBS += $(NET_LIBS) -luring
 
 # ── 测试 ──────────────────────────────────────────────────────
-# 只认 testcase*.c —— 避免把 common.c 也当成一个可执行目标
 TEST_SRCS := $(wildcard $(TEST_DIR)/testcase*.c)
 TEST_BINS := $(TEST_SRCS:.c=)
 
-# 所有 testcase 共用这两份：公共层 + 配置解析
 TEST_DEPS := $(TEST_DIR)/common.c $(TEST_DIR)/common.h \
              $(SRC_DIR)/kv_conf.c $(INCLUDE_DIR)/kv_conf.h
 
-# ── 默认目标：两个二进制 + 全部 testcase（需求要求"随 make 一起编译"）──
+# ── 默认目标：两个二进制 + 全部 testcase ─────────────────────
 all: $(TARGET) $(SLAVE_TARGET) $(TEST_BINS)
 
 # ── 主节点 ────────────────────────────────────────────────────
 $(TARGET): $(COMMON_SRC) $(HDRS)
-	@echo "== 构建主节点   存储层=$(STORE) =="
+	@echo "== 构建主节点   存储层=$(STORE)  分配器=$(ALLOC) =="
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(COMMON_SRC) -o $@ $(LDLIBS)
 	@echo "== 完成 $@ =="
 
 # ── 从节点：同一份代码 + -DKV_SLAVE_BUILD ─────────────────────
-#    -D 让 flash_kvstore.c 里的 main 不参与编译，
-#    入口改由 secondary_node/slave_main.c 提供。
 $(SLAVE_TARGET): $(SLAVE_DIR)/slave_main.c $(COMMON_SRC) $(HDRS)
-	@echo "== 构建从节点   存储层=$(STORE) =="
+	@echo "== 构建从节点   存储层=$(STORE)  分配器=$(ALLOC) =="
 	$(CC) $(CFLAGS) $(CPPFLAGS) -DKV_SLAVE_BUILD \
 	      $(SLAVE_DIR)/slave_main.c $(COMMON_SRC) -o $@ $(LDLIBS)
 	@echo "== 完成 $@ =="
@@ -109,5 +123,6 @@ $(TEST_DIR)/%: $(TEST_DIR)/%.c $(TEST_DEPS)
 
 clean:
 	rm -f $(TARGET) $(SLAVE_TARGET) $(TEST_BINS)
+	rm -rf build
 
 .PHONY: all test clean
