@@ -28,5 +28,11 @@ void   kv_note_cmd_len(size_t len);//比较一下长度，如果不够就更新
 size_t kv_max_cmd_len(void);//得到最大长度
 typedef void (*kv_aof_fn)(const char *raw, size_t len);//拿到写的原始字节
 void kv_set_aof_hook(kv_aof_fn fn);
+/* 应用后钩子：handler 执行完之后才调，用来把写命令广播给从节点。
+   为什么不塞进 AOF 钩子：广播会 yield（nty_send 缓冲满时），
+   一旦 yield 发生在 handler 之前，本地执行顺序和广播顺序就会错开，
+   导致主从不一致。 */
 
+typedef kv_aof_fn kv_applied_fn;
+void kv_set_applied_hook(kv_applied_fn fn);
 #endif

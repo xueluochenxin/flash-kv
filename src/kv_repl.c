@@ -94,7 +94,7 @@ int kv_repl_sync_hook(int conn_fd)
 
 int kv_repl_master_init(void)
 {
-    //kv_set_sync_hook(repl_sync_hook);
+    kv_set_applied_hook(kv_repl_broadcast);
     return 0;
 }
 

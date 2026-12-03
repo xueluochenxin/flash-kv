@@ -215,4 +215,57 @@ testcase2.c:给主节点发送10w个get命令，判断主节点load后数据是�
 然后testcase3.c是给再主节点发送5w个数据
 testcase4是给从节点get 15w数据。最后判断是否一致。
 测试顺序就是先开主节点，然后testcase1 ,之后关闭主节点然后testcase2
-之后再链接从节点，然后testcase3 4  
+之后再链接从节点，然后testcase3 4 
+
+//
+一个关于协程的神奇bug，由于目前测试只有一个client写没有测试出来。
+一句话：kvbuf_process 里，广播发给从节点发生在本地执行之前。如果广播过程中协程让出（yield），
+另一个客户端的写命令就可能抢在前面执行完，导致主节点和从节点的最终数据不一致。
+
+代码位置
+c
+
+
+/* src/kvbuf.c: kvbuf_process */
+int is_write = is_write_cmd(base + offs[0], lens[0]);
+
+/*  钩子在 handler 之前 */
+if (g_aof_hook != NULL && is_write)
+    g_aof_hook(base, fend);
+        │
+        └─▶ aof_append()                    /* src/kv_persist.c */
+              ├─ kv_uring_write(...)        ← 阻塞线程，**不 yield**
+              └─ kv_repl_broadcast(...)     ← **会 yield**
+                     └─ kv_net_push() → nty_send() → 缓冲满时 nty_poll_inner() → yield
+
+/*  执行（在广播之后才发生）*/
+int num = handler(argc, argv, argvlen, sbuf->p + sbuf->len, conn_fd);
+nty_send 的结构是"先试发一次，发不完才 poll + yield"：
+
+c
+
+
+
+二、时序：怎么错开的
+假设两个客户端同时写，且从节点的 socket 发送缓冲刚好满：
+
+代码块
+
+
+【协程 A】处理客户端 1 的 SET k=1
+  ├─ kv_uring_write(AOF)                     不 yield
+  ├─ kv_repl_broadcast → nty_send 只发出去一半
+  │    → 缓冲满 → nty_poll_inner → **yield**  ────────────────┐
+  │                                                          │
+  │   【协程 B】被调度，处理客户端 2 的 SET k=2                │
+  │     ├─ broadcast(k=2)  ← 从节点收到：先 1，再 2            │
+  │     ├─ handler → 引擎写入 k=2                             │
+  │     └─ 应答 +OK → 协程 B 结束                             │
+  │                                                          │
+  └─ 协程 A 被唤醒，继续走 ────────────────────────────────────┘
+       └─ handler → 引擎写入 k=1     ← **最后写入的是 1**
+结果
+值
+主节点内存	k = 1（A 最后执行）
+从节点	k = 2（按广播顺序重放：先 1 后 2）
+主从不一致。 而且是那种"跑一百次才出一次"的不一致 —— 只有 nty_send 恰好发不完时才发生。

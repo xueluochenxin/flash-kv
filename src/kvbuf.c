@@ -22,7 +22,12 @@ void kv_set_aof_hook(kv_aof_fn fn)
 {
     g_aof_hook = fn;
 }
-
+static kv_applied_fn g_applied_hook = NULL;
+/* 应用后钩子：本地执行完之后才调 */
+void kv_set_applied_hook(kv_applied_fn fn)
+{
+    g_applied_hook = fn;
+}
 void kvbuf_init(kvbuf *b)
 {
     b->cap = 0;
@@ -169,8 +174,11 @@ int kvbuf_process(kvbuf *rbuf, kvbuf *sbuf, kv_handler_fn handler, int conn_fd)
         if (rc == 1) break;        /* 半帧：等下次 recv，start 不动 */
         if (rc < 0)  return -1;    /* 帧坏了：断连接 */
 
-        /* 先记 AOF（整帧原始字节，切参数之前） */
-        if (g_aof_hook != NULL && is_write_cmd(base + offs[0], lens[0]))
+        /* 这一帧是不是写命令：WAL 钩子和应用后钩子共用这一次判断 */
+        int is_write = is_write_cmd(base + offs[0], lens[0]);
+
+        /*  WAL：执行之前写，保证崩溃后能重放（不 yield） */
+        if (g_aof_hook != NULL && is_write)
             g_aof_hook(base, fend);
 
         /*  参数拷进工作缓冲，逐个 '\0' 结尾（rbuf 保持只读） */
@@ -201,7 +209,8 @@ int kvbuf_process(kvbuf *rbuf, kvbuf *sbuf, kv_handler_fn handler, int conn_fd)
         /*  交给上层 */
         int num = handler(argc, argv, argvlen, sbuf->p + sbuf->len, conn_fd);
         if (num < 0) return -1;
-
+       if (g_applied_hook != NULL && is_write)
+            g_applied_hook(base, fend);
         sbuf->len += (size_t)num;
         start     += fend;
     }

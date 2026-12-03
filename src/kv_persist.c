@@ -11,7 +11,6 @@
 
 #include "kvbuf.h"
 #include "kv_foreach.h"
-#include "kv_repl.h"
 #include "kvlog.h"
 
 /* ══════════════ io_uring 落盘 ══════════════
@@ -113,9 +112,9 @@ void kv_uring_close(void)
 static int g_aof_fd      = -1;      /* AOF 的 fd；快照模式恒为 -1 */
 static int g_aof_file_on = 0;       /* 只有增量模式才真的落盘 */
 
-/* 一条写命令的原始字节：两个目的地
-     ① 本地 AOF（按持久化模式决定写不写）
-     ② 所有从节点（永远广播） */
+/* ── AOF 写入：一条写命令的原始字节，只写本地文件 ──
+   广播给从节点由"应用后钩子"负责（在 handler 执行完之后调），
+   这样能保证"本地执行顺序 == 广播顺序"。 */
 static void aof_append(const char *raw, size_t len)
 {
     if (len == 0)
@@ -125,8 +124,6 @@ static void aof_append(const char *raw, size_t len)
         if (kv_uring_write(g_aof_fd, raw, len) != 0)
             log_error("AOF 写入失败");
     }
-
-    kv_repl_broadcast(raw, len);
 }
 
 int kv_write_hook_init(const char *aof_path, int enable_file)
