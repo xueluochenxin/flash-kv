@@ -403,7 +403,10 @@ int kv_wait_sentinel(int fd, const char *name, int retries, int interval_ms)
         if (k == REPLY_BULK) return 0;
         if (k != REPLY_NIL)  return -1;
 
-        usleep((useconds_t)interval_ms * 1000);
+        struct timespec ts;
+        ts.tv_sec  = interval_ms / 1000;
+        ts.tv_nsec = (long)(interval_ms % 1000) * 1000000L;
+        nanosleep(&ts, NULL);
     }
     return -1;
 }

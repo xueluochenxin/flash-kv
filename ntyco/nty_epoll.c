@@ -70,6 +70,7 @@ int nty_epoller_ev_register_trigger(void) {
 	int ret = epoll_ctl(sched->poller_fd, EPOLL_CTL_ADD, sched->eventfd, &ev);
 
 	assert(ret != -1);
+  return ret;  
 }
 
 

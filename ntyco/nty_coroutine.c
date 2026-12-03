@@ -56,7 +56,7 @@ _save_stack(nty_coroutine *co) {
 	char* top = co->sched->stack + co->sched->stack_size;
 	char dummy = 0;
 	assert(top - &dummy <= NTY_CO_MAX_STACKSIZE);
-	if (co->stack_size < top - &dummy) {
+	if (co->stack_size <(size_t) (top - &dummy)) {
 		co->stack = realloc(co->stack, top - &dummy);
 		assert(co->stack != NULL);
 	}

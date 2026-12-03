@@ -57,7 +57,7 @@ static uint32_t nty_pollevent_2epoll( short events )
 	if( events & POLLWRNORM ) e |= EPOLLWRNORM;
 	return e;
 }
-static short nty_epollevent_2poll( uint32_t events )
+static short __attribute__((unused)) nty_epollevent_2poll( uint32_t events )
 {
 	short e = 0;	
 	if( events & EPOLLIN ) 	e |= POLLIN;
@@ -92,7 +92,7 @@ static int nty_poll_inner(struct pollfd *fds, nfds_t nfds, int timeout) {
 	
 	nty_coroutine *co = sched->curr_thread;
 	
-	int i = 0;
+	nfds_t  i = 0;
 	for (i = 0;i < nfds;i ++) {
 	
 		struct epoll_event ev;
@@ -143,7 +143,7 @@ int nty_socket(int domain, int type, int protocol) {
 int nty_accept(int fd, struct sockaddr *addr, socklen_t *len) {
 	int sockfd = -1;
 	int timeout = 1;
-	nty_coroutine *co = nty_coroutine_get_sched()->curr_thread;
+	//nty_coroutine *co = nty_coroutine_get_sched()->curr_thread;
 	
 	while (1) {
 		struct pollfd fds;
@@ -235,7 +235,7 @@ ssize_t nty_send(int fd, const void *buf, size_t len, int flags) {
 	if (ret == 0) return ret;
 	if (ret > 0) sent += ret;
 
-	while (sent < len) {
+	while ((size_t)sent < len) {
 		struct pollfd fds;
 		fds.fd = fd;
 		fds.events = POLLOUT | POLLERR | POLLHUP;
@@ -261,7 +261,7 @@ ssize_t nty_sendto(int fd, const void *buf, size_t len, int flags,
 
 	int sent = 0;
 
-	while (sent < len) {
+	while ((size_t)sent < len) {
 		struct pollfd fds;
 		fds.fd = fd;
 		fds.events = POLLOUT | POLLERR | POLLHUP;
@@ -352,7 +352,7 @@ int init_hook(void) {
 	accept_f = (accept_t)dlsym(RTLD_NEXT, "accept");
 	close_f = (close_t)dlsym(RTLD_NEXT, "close");
 	connect_f = (connect_t)dlsym(RTLD_NEXT, "connect");
-
+    return 0;
 }
 
 
@@ -477,7 +477,7 @@ ssize_t write(int fd, const void *buf, size_t count) {
 	if (ret == 0) return ret;
 	if (ret > 0) sent += ret;
 
-	while (sent < count) {
+	while ((size_t)sent < count) {
 		struct pollfd fds;
 		fds.fd = fd;
 		fds.events = POLLOUT | POLLERR | POLLHUP;
@@ -512,7 +512,7 @@ ssize_t send(int fd, const void *buf, size_t len, int flags) {
 	if (ret == 0) return ret;
 	if (ret > 0) sent += ret;
 
-	while (sent < len) {
+	while ((size_t)sent < len) {
 		struct pollfd fds;
 		fds.fd = fd;
 		fds.events = POLLOUT | POLLERR | POLLHUP;
@@ -572,7 +572,7 @@ int accept(int fd, struct sockaddr *addr, socklen_t *len) {
 
 	int sockfd = -1;
 	int timeout = 1;
-	nty_coroutine *co = nty_coroutine_get_sched()->curr_thread;
+	//nty_coroutine *co = nty_coroutine_get_sched()->curr_thread;
 	
 	while (1) {
 		struct pollfd fds;

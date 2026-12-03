@@ -241,7 +241,8 @@ int nty_schedule_create(int stack_size) {
 	TAILQ_INIT(&sched->ready);
 	TAILQ_INIT(&sched->defer);
 	LIST_INIT(&sched->busy);
-
+    
+	return 0;
 }
 
 
