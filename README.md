@@ -1,139 +1,309 @@
-# flash-kv
+# kvstore
 
-纯 C 实现的 TCP Key-Value 存储服务器，采用**可插拔**的「网络引擎 × 存储引擎」结构，
-并在其上叠加了内存池、持久化（全量快照 + 增量 AOF）与主从同步。
+纯 C 实现的 TCP Key-Value 存储服务器。单线程协程 + 可插拔存储引擎 +
+io_uring 落盘 + mmap 加载 + 主从同步。
 
-## 统一协议
+> 二进制名沿用 `flash_kv`（主节点）/ `flash_kv_slave`（从节点）。
 
-每条命令以 `\n` 结束，响应也以 `\n` 结束。
+## 技术栈
 
-| 命令 | 成功响应 | 失败响应 | 说明 |
-|---|---|---|---|
-| `SET key value` | `OK` | `WRONG` | key 已存在时直接修改其 value |
-| `GET key` | `value` | `INEXIST` | key 不存在 |
-| `DEL key` | `OK` | `INEXIST` | key 不存在 |
-| `MOD key value` | `OK` | `INEXIST` | 仅修改已存在的 key |
-| `EXIST key` | `YES` | `NO` | |
-| `SETB key vlen` | `OK` | `INVALID` / `WRONG` | **块帧**：头部行之后紧跟 `vlen` 个原始字节，可含 `\n` |
-| `GETB key` | `$vlen` + 正文 | `INEXIST` | 块帧应答：先一行 `$vlen`，再 `vlen` 字节正文，末尾补一个 `\n` |
-| `SAVE` | `OK` | `WRONG` | 主节点：全量落盘，随后清空 AOF |
-| `SYNC` | （无应答） | — | 主节点：把整个数据集推给该连接，并将它登记为从节点 |
-
-解析规则：
-
-- 前两个字段按空白切分，**第三个字段取整行剩余部分**，因此 value 可以包含空格
-- `SET` / `MOD` 的 value 不能含换行；需要换行请用 `SETB`
-- 值里含 `\0` 时返回 `INVALID`（文本协议 + `strlen` 链路的限制）
-- 空行或全空白行返回 `ERROR`；参数不足或未知命令返回 `INVALID`
-
-协议原文见 [`information.txt`](information.txt)。
-
-## 架构
-
-入口 [`flash_kvstore.c`](flash_kvstore.c) 通过两个宏在编译期决定组装方式（由 Makefile 用 `-D` 传入）：
-
-- `NET_ENGINE`：`NTYCO` / `REACTOR` / `PROACTOR`
-- `STORE_ENGINE`：`ARRAY_S` / `RBTREE_S` / `HASH_S` / `SKIPLIST_S`
-
-```
-client ──TCP──> 网络层（ntyco / reactor / proactor）
-                    │  recv → rbuf
-                    ▼
-              kvbuf_process()      ← 分帧、块帧转换、AOF 钩子、SYNC 钩子
-                    │  一条完整命令
-                    ▼
-              protocol()           ← SAVE 等服务器级命令
-                    │
-                    ▼
-              kvs_<engine>_protocol()
-                    │
-                    ▼
-              存储引擎（array / rbtree / hashmap / skiplist）
-```
-
-三条横切的公共通道，让上层逻辑与「用哪个网络引擎 / 哪个存储引擎」解耦：
-
-| 通道 | 接口 | 说明 |
-|---|---|---|
-| 存储层遍历 | `kv_store_foreach()` | 四个引擎各实现一份；dump 与全量同步共用 |
-| 清空数据集 | `kv_store_clear()` | 从节点接收全量前调用 |
-| 跨连接推送 | `kv_net_push()` / `kv_net_close()` | 三层各实现一份；主从广播靠它，复制逻辑里不出现任何具体网络 API |
-
-## 文件说明
-
-| 文件 | 作用 |
+| 项 | 选型 |
 |---|---|
-| `flash_kvstore.c` | 服务器层：`protocol()`、遍历/清库/建引擎的分发、主节点 `main` |
-| `slave_main.c` | 从节点入口（独立二进制） |
-| `kvbuf.c` / `.h` | 每连接动态缓冲、分帧、块帧（SETB/GETB）解析、AOF 与 SYNC 钩子 |
-| `kv_net.h` | 跨连接推送契约：`kv_net_push` / `kv_net_close` |
-| `kv_persist.c` / `.h` | 全量 dump / load、AOF 写入与截断 |
-| `kv_repl.c` / `.h` | 主从同步：从节点表、全量推送、增量广播；从节点侧的连接与重放 |
-| `coroutinue.c` / `.h` | NtyCo 协程网络层；同时实现 ntyco 版 `kv_net_push` |
-| `reactor.c` / `.h` | epoll 反应堆网络层；实现 reactor 版 `kv_net_push` |
-| `proactor.c` / `.h` | io_uring 前摄器网络层；实现 proactor 版 `kv_net_push` |
-| `array.c` / `RBTREE.c` / `hashmap.c` / `skiplist.c` | 四个存储引擎，各含 `protocol` / `foreach` / `clear` |
-| `kvmemctl.c` / `.h` | size-class 内存池（`kv_malloc` / `kv_free`） |
-| `kv_foreach.h` | 存储层公共接口声明 |
-| `Makefile` | 构建脚本，支持 `NET=` / `STORE=` 切换 |
-| `information.txt` | 协议与设计说明 |
-| `nty_*.c` / `.h` | NtyCo 源码（协程、调度、epoll、socket hook） |
+| 语言 | C11（`-std=gnu11`） |
+| 网络层 | ntyco 协程（socket hook + epoll 调度） |
+| 存储引擎 | array / RBTREE / hashmap / skiplist（编译期四选一） |
+| 内存分配 | 自研 size-class 内存池（9 档，16B ~ 4KB） |
+| 持久化落盘 | io_uring（AOF 追加 + 快照写盘 + fsync） |
+| 持久化加载 | mmap（`MAP_PRIVATE`，失败回退 `read`） |
+| 配置 | JSON（自带最小解析器，零第三方依赖） |
+| 主从 | 全量推送 + 增量广播 |
 
-## 构建
+---
 
-```sh
-make                          # ntyco + skiplist，产出 flash_kv 与 flash_kv_slave
-make NET=reactor              # 换网络层
-make NET=proactor             # 需要 liburing-dev
-make STORE=HASH_S             # 换存储引擎
-make NET=proactor STORE=ARRAY_S
-make clean
-```
 
-`make` 会生成两个二进制：
+## 编译
 
-| 二进制 | 入口 | 角色 |
+### 依赖
+
+| 依赖 | 用途 | 安装 |
 |---|---|---|
-| `flash_kv` | `flash_kvstore.c` 里的 `main` | 主节点 |
-| `flash_kv_slave` | `slave_main.c` 里的 `main` | 从节点 |
+| gcc ≥ 9 | `-std=gnu11`、`_Static_assert` | `build-essential` |
+| GNU make | 构建 | `build-essential` |
+| liburing-dev | 落盘走 io_uring（**硬依赖**，缺了链接失败） | `liburing-dev` |
+| pthread / dl | ntyco | glibc 自带 |
 
-两者共用同一份代码：编从节点时加 `-DKV_SLAVE_BUILD`，把 `flash_kvstore.c` 里的 `main` 条件编译掉，入口改由 `slave_main.c` 提供；`protocol()`、遍历、清库等仍然完全复用。
-
-**改 `NET` / `STORE` 之后必须先 `make clean`**（目标文件同名）。
-
-## 运行
-
-### 主节点
-
-```sh
-./flash_kv 8888
+```bash
+sudo apt install build-essential liburing-dev
 ```
 
-### 从节点
+### 构建
 
-```sh
-./flash_kv_slave <本机监听端口> <主节点IP> <主节点端口>
-./flash_kv_slave 8889 192.168.74.128 8888
+```bash
+make                       # 产出全部：2 个服务端 + 4 个测试程序
+make STORE=HASH_S          # 换存储引擎（ARRAY_S / RBTREE_S / HASH_S / SKIPLIST_S）
+make flash_kv              # 只编主节点（快速迭代）
+make test                  # 只编测试
+make clean                 # 删全部产物
 ```
 
-从节点启动后：连主节点 → 发 `SYNC` → 清空本地 → 重放全量 → 持续重放增量；断线 3 秒后自动重连。同一进程内还会照常 `accept` 客户端连接，对外提供读服务。
+产物：
 
-### 数据文件
+| 产物 | 说明 |
+|---|---|
+| `flash_kv` | 主节点 |
+| `flash_kv_slave` | 从节点 |
+| `test/testcase1` ~ `test/testcase4` | 测试用例（随 `make` 一起编译） |
+
+>  **换 `STORE` 之前必须先 `make clean`**。make 只看文件时间戳，
+> 不知道你改了变量；源码没动它会认为"已是最新"，你拿到的还是旧引擎的二进制。
+
+
+---
+
+## 配置
+
+启动时读取 `config.json`：先找当前目录，找不到依次试 `../config.json`、`../../config.json`。
+配置文件缺失时使用内置默认值（`127.0.0.1:8888`、`info`、`incremental`）。
+
+### 完整字段
+
+```json
+{
+    "master": {
+        "listen_ip":   "0.0.0.0",
+        "listen_port": 8888,
+        "address":     "192.168.74.128"
+    },
+    "slave": {
+        "listen_ip":   "0.0.0.0",
+        "listen_port": 8889,
+        "address":     "192.168.74.22"
+    },
+    "log": {
+        "level": "info"
+    },
+    "persist": {
+        "mode": "snapshot"
+    }
+}
+```
+
+| 段 | 键 | 类型 | 含义 |
+|---|---|---|---|
+| `master` / `slave` | `listen_ip` | string | 绑定哪块网卡；`0.0.0.0` = 全部网卡 |
+| | `listen_port` | int | 监听端口（1~65535） |
+| | `address` | string | **本节点对外可达的 IP**（别人连你时用） |
+| `log` | `level` | string | 日志级别，见下表 |
+| `persist` | `mode` | string | 持久化模式，见下表 |
+
+
+### `log.level` —— 4 种
+
+| 值 | 会输出什么 | 适用 |
+|---|---|---|
+| `debug` | 全部 + 每条命令细节 | 开发 / 查 bug |
+| `info` | 启动、加载完成、快照落盘等里程碑 | 想看流程时 |
+| `warn` | 只有降级/异常（mmap 回退、从节点重连） | **演示推荐** |
+| `error` | 只有致命错误（文件打不开、写盘失败） | 只看错误 |
+
+> `ERROR` 级**永远输出**，不受 `level` 过滤 —— 避免调高级别后把致命错误也吞掉。
+
+### `persist.mode` —— 2 种
+
+| 值 | 启动时读 | 运行时写 | `SAVE` 应答 | 崩溃后能恢复到 |
+|---|---|---|---|---|
+| `snapshot` | 只读 `data/snapshot.aof` | **不写任何文件**（只向从节点广播） | `+OK`（写快照） | **只有 SAVE 过的数据** |
+| `incremental` | 只读 `data/appendonly.aof` | 每条写命令追加 AOF（io_uring） | `-INVALID`（拒绝） | **每一条**（`kill -9` 也安全） |
+
+
+
+
+## 协议
+
+### 请求格式：全参数长度前缀
 
 ```
-./data/snapshot.aof     全量快照（SAVE 生成；tmp + fsync + rename 原子替换）
-./data/appendonly.aof   增量日志（每条写命令的原始字节）
+<argc>\r\n
+<len1>\r\n<data1>\r\n
+<len2>\r\n<data2>\r\n
+...
 ```
 
-主节点启动顺序：先读快照，再重放 AOF，**加载完成后**才注册 AOF 钩子（否则回放会把日志再写一遍）。从节点不读这两个文件，数据全部由主节点推过来。
+**`SET KEY VALUE` 的线上字节：**
+
+```
+3\r\n            参数个数 = 3
+3\r\nSET\r\n     第 1 个参数：长度 3
+3\r\nKEY\r\n     第 2 个参数：长度 3
+5\r\nVALUE\r\n   第 3 个参数：长度 5
+```
+
+**边界由长度决定，不由分隔符决定** —— 所以 key/value 里可以有空格、`\r`、`\n`、引号、UTF-8。
+`len` 是**字节数**，不是字符数（一个汉字 3 字节）。
+
+### 命令
+
+| 命令 | 参数 | 成功 | 失败 |
+|---|---|---|---|
+| `SET` | key value | `+OK` | `-WRONG` |
+| `GET` | key | `$<len>\r\n<value>\r\n` | `$-1`（不存在） |
+| `DEL` | key | `+OK` | `-INEXIST` |
+| `MOD` | key value | `+OK` | `-INEXIST`（不新建） |
+| `EXIST` | key | `:1` | `:0` |
+| `SAVE` | — | `+OK` | `-INVALID`（增量模式）/ `-WRONG` |
+| `SYNC` | — | （无应答） | — |
+
+`SET` 的语义是 **upsert**：key 已存在则覆盖 value。
+
+`SYNC` 不返回任何字节：主节点把该连接登记为从节点，随后全量数据直接推过去，
+这条连接从此改由推送驱动，不再处理客户端命令。
+
+### 应答的 5 种前缀
+
+| 前缀 | 含义 | 示例 |
+|---|---|---|
+| `+` | 状态 | `+OK\r\n` |
+| `-` | 错误 | `-INVALID\r\n` |
+| `$` | 数据（长度 + 原始字节） | `$5\r\nVALUE\r\n` |
+| `$-1` | 空值（不存在） | `$-1\r\n` |
+| `:` | 数字 / 布尔 | `:1\r\n` |
+
+**用 `$` 而不是文本，是为了让"值"和"状态"永不撞车** —— 一个值恰好等于 `INEXIST`
+或 `+OK` 时也不会被误判。
+
+### 限制
+
+| 项 | 限制 |
+|---|---|
+| key / value | **不能为空**（空 key 或空 value 返回 `-INVALID`） |
+| 二进制内容 | **不支持 `\0`**（存储层是 `char *` + `strlen`） |
+| 单个参数长度 | ≤ 4 MB |
+| 单帧总长 | ≤ 8 MB |
+| `argc` | 1 ~ 16 |
+| 帧语法错误 | **断开连接**（帧错位后无法恢复下一条命令的边界） |
+| 命令语义错误 | 只回 `-INVALID`，**连接保持** |
+
+---
+
+## 测试方案
+
+### 四个测试程序（随 `make` 一起编译，无命令行参数）
+
+| 程序 | 连谁 | 干什么 |
+|---|---|---|
+| `test/testcase1` | 主节点 | 插入 `i = 0..99999`（10w）+ 哨兵1 + **SAVE** |
+| `test/testcase2` | 主节点 | 读 `i = 0..99999` 逐条比对 |
+| `test/testcase3` | 主节点 | 插入 `i = 100000..149999`（5w）+ 哨兵2 |
+| `test/testcase4` | 从节点 | 等两个哨兵 → 读 `i = 0..149999`（15w）逐条比对 |
+
+
+### 插入的数据构成
+
+10w 条里前 12 条是**手工指定的特殊用例**，其余是规整数据：
+
+| `i` | key | value | 覆盖的场景 |
+|---|---|---|---|
+| 0 | `article_a` | 约 4.2KB 文章（中英混排 + 空行） | 大 value + CRLF |
+| 1 | `article_b` | 约 32.8KB 文章 | 更大的 value |
+| 2 | `my key` | `v2` | **key 含空格** |
+| 3 | `k3` | `hello world` | value 含空格 |
+| 4 | `k4` | `line1\r\nline2` | value 含 CRLF |
+| 5 | `k5` | `line1\nline2` | value 含裸 LF |
+| 6 | `cn_key` | `中文值` | UTF-8 多字节 |
+| 7 | `k7` | `quote"and'apos` | 引号 |
+| 8 | `k8` | `  padded  ` | 首尾空格保真 |
+| 9 | `  spaced key  ` | `v9` | **key 首尾空格** |
+| 10 | `k10` | `INEXIST` | 值撞"不存在"标记 |
+| 11 | `k11` | `+OK` | 值撞状态串 |
+| 12 ~ 99999 | `k%05d` | `v%05d` | 规模 / 性能 |
+| 哨兵 | `zzz_sentinel` / `zzz_sentinel2` | `done` | 主从同步进度标记 |
+
+**三个设计要点：**
+
+1. **value 和序号绑定**（`v%05d` 而不是固定串）—— 否则"张冠李戴"（key A 返回了 key B 的值）测不出来。
+2. **fill 和 verify 调同一个 `kv_build_case(i)`** —— 两个独立进程不需要传递期望值，天然一致。
+3. **哨兵必须是字典序最大的 key**（`zzz_` 前缀）—— 全量同步按 key 有序遍历推送，
+   只有最后被推的那条到了，才能保证前面全部到了。
+
+### 三个演示场景
+
+#### ① 增量持久化（10w 恢复）
+
+```bash
+# config.json: "mode": "incremental"
+make -s && rm -rf data
+./flash_kv &
+./testcase1            # 插 10w；SAVE 返回 -INVALID（只 WARN，不算失败）
+kill -9 %1
+./flash_kv &           # 重启：mmap 加载 appendonly.aof
+./testcase2            # 验 10w
+```
+
+#### ② 全量持久化（10w 恢复）
+
+```bash
+# config.json: "mode": "snapshot"
+make -s && rm -rf data
+./flash_kv &
+./testcase1            # 插 10w + SAVE → +OK，生成 data/snapshot.aof
+kill -9 %1
+./flash_kv &           # 重启：mmap 加载 snapshot.aof
+./testcase2            # 验 10w
+```
+
+#### ③ 主从同步（10w 全量 + 5w 增量 = 15w）
+
+```bash
+# VM1
+./flash_kv &
+./testcase1            # 插 10w + 哨兵1
+./testcase2            # 验主节点 10w
+
+# VM2
+./flash_kv_slave       # 连 VM1 → SYNC → 全量拉取 10w
+
+# VM1
+./testcase3            # 再插 5w + 哨兵2（走增量广播）
+./testcase4            # 等两个哨兵 → 验从节点 15w
+```
+
+`testcase4` 会先等 `zzz_sentinel`（全量 10w 到齐）再等 `zzz_sentinel2`（增量 5w 追上），
+两个都到了才开始比对 —— 否则会把"还没同步完"误判成"数据不一致"。
+
+
+---
+
+## 性能数据
+
+> 数据待补。测量条件：`-O2` 构建、单机、10w 条数据、取 3 次中位数。
+
+| 场景 | 数据量 | 耗时 | 吞吐 | 备注 |
+|---|---|---|---|---|
+| 插入（SKIPLIST_S） | 10w | — | — | — |
+| 插入（HASH_S） | 10w | — | — | — |
+| 插入（RBTREE_S） | 10w | — | — | — |
+| 插入（ARRAY_S） | 10w | — | — | — |
+| 重启加载 + 校验（mmap） | 10w | — | — | 含 `testcase2` 的比对时间 |
+| SAVE 全量落盘 | 10w | — | — | io_uring 写 + fsync |
+| 主从全量同步 | 10w | — | — | 主节点推送 + 从节点重放 |
+| 主从增量广播 | 5w | — | — | 逐条广播 |
+| 内存三态 · 无池 | 10w | VSS/RSS | — | 开始 / 峰值 / 结束 |
+| 内存三态 · 内存池 | 10w | VSS/RSS | — | 同上 |
+| 内存三态 · jemalloc | 10w | VSS/RSS | — | 同上 |
+
+---
 
 ## 已知限制
 
 | 限制 | 说明 |
 |---|---|
-| 从节点只支持 ntyco | reactor / proactor 的从节点需要把阻塞式复制循环改写成事件驱动状态机；启动时会明确报错退出 |
-| 从节点未做只读拦截 | 客户端写从节点会真的写进本地引擎，主节点下次全量时覆盖 |
+| 不支持 `\0` | 存储层是 `char *` + `strlen`/`strcmp` 链路 |
+| key / value 不能为空 | 协议层允许，引擎层拒绝（回 `-INVALID`） |
+| `snapshot` 模式靠 SAVE 落盘 | 不发 SAVE 就什么都不写，崩溃即丢 |
+| 从节点不落盘 | 纯内存重放，重启需重新全量拉取 |
+| 从节点未做只读拦截 | 客户端写从节点会写进本地引擎，下次全量时被覆盖 |
 | 断线只能重新全量 | 没有 offset / 环形缓冲，重连即重灌 |
 | 主节点靠发送失败发现从节点断开 | 惰性检测，无心跳 |
-| 值里不能含 `\0` | 文本协议与 `strlen` 链路的限制 |
-| 单线程 | 全量 dump、全量推送期间会阻塞其他请求 |
+| 单线程 | 全量 dump / 全量推送期间会阻塞其他请求 |
+| io_uring 同步语义 | 每条写"提交即等"，拿不到批量提交的吞吐收益（换取崩溃语义与 `write()` 一致） |
+| 主从模块少量 `printf` 未接入日志 | 分级日志尚未覆盖全部路径 |

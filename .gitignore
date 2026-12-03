@@ -1,6 +1,17 @@
+# ── 编译产物 ──
 *.o
 *.d
 flash_kv
 flash_kv_slave
 kvstore
+
+# 测试二进制（保留源码 .c）
+test/testcase*
+!test/testcase*.c
+
+# ── 运行时数据（由 SAVE / AOF 生成）──
+data/
+
+# ── 个人笔记，不入库 ──
 read.txt
+information.txt
