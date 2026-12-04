@@ -3,7 +3,7 @@
 纯 C 实现的 TCP Key-Value 存储服务器。单线程协程 + 可插拔存储引擎 +
 io_uring 落盘 + mmap 加载 + 主从同步。
 
-> 二进制名沿用 `flash_kv`（主节点）/ `flash_kv_slave`（从节点）。
+
 
 ## 技术栈
 
@@ -12,7 +12,7 @@ io_uring 落盘 + mmap 加载 + 主从同步。
 | 语言 | C11（`-std=gnu11`） |
 | 网络层 | ntyco 协程（socket hook + epoll 调度） |
 | 存储引擎 | array / RBTREE / hashmap / skiplist（编译期四选一） |
-| 内存分配 | 自研 size-class 内存池（9 档，16B ~ 4KB） |
+| 内存分配 | 自研 size-class 内存池（8B ~ 4KB 细分档位）；可切换 glibc / jemalloc |
 | 持久化落盘 | io_uring（AOF 追加 + 快照写盘 + fsync） |
 | 持久化加载 | mmap（`MAP_PRIVATE`，失败回退 `read`） |
 | 配置 | JSON（自带最小解析器，零第三方依赖） |
@@ -30,10 +30,13 @@ io_uring 落盘 + mmap 加载 + 主从同步。
 | gcc ≥ 9 | `-std=gnu11`、`_Static_assert` | `build-essential` |
 | GNU make | 构建 | `build-essential` |
 | liburing-dev | 落盘走 io_uring（**硬依赖**，缺了链接失败） | `liburing-dev` |
+| libjemalloc-dev | 仅 `ALLOC=jemalloc` 需要 | `libjemalloc-dev` |
 | pthread / dl | ntyco | glibc 自带 |
 
 ```bash
 sudo apt install build-essential liburing-dev
+# 想测 jemalloc 再装：
+# sudo apt install libjemalloc-dev
 ```
 
 ### 构建
@@ -55,8 +58,25 @@ make clean                删全部产物
 | `flash_kv_slave` | 从节点 |
 | `test/testcase1` ~ `test/testcase4` | 测试用例（随 `make` 一起编译） |
 
->  **换 `STORE` 之前必须先 `make clean`**。make 只看文件时间戳，
-> 不知道你改了变量；源码没动它会认为"已是最新"，你拿到的还是旧引擎的二进制。
+>  **换 `STORE` 或 `ALLOC` 之前必须先 `make clean`**。make 只看文件时间戳，
+> 不知道你改了变量；源码没动它会认为"已是最新"，你拿到的还是旧配置的二进制。
+
+### 内存分配器（编译期三选一）
+
+| `ALLOC=` | 实际用的 | 说明 |
+|---|---|---|
+| `pool`（默认） | 自研 size-class 内存池 | 按"可用大小"分档，8B ~ 4KB |
+| `stdlib` | glibc 的 `malloc`/`free` | 对照组 |
+| `jemalloc` | jemalloc | 链接期接管 `malloc`，需要 `libjemalloc-dev` |
+
+```bash
+make clean && make -s ALLOC=pool
+make clean && make -s ALLOC=stdlib
+make clean && make -s ALLOC=jemalloc && ldd flash_kv | grep jemalloc
+```
+
+> 三者的功能完全一致，**只有 `kv_malloc`/`kv_free` 的实现不同** ——
+
 
 
 ---
@@ -107,7 +127,7 @@ make clean                删全部产物
 | `warn` | 只有降级/异常（mmap 回退、从节点重连） | **演示推荐** |
 | `error` | 只有致命错误（文件打不开、写盘失败） | 只看错误 |
 
-> `ERROR` 级**永远输出**，不受 `level` 过滤 —— 避免调高级别后把致命错误也吞掉。
+> `ERROR` 级**永远输出**，不受 `level` 过滤 
 
 ### `persist.mode` —— 2 种
 
@@ -219,92 +239,69 @@ make clean                删全部产物
 | 12 ~ 99999 | `k%05d` | `v%05d` | 规模 / 性能 |
 | 哨兵 | `zzz_sentinel` / `zzz_sentinel2` | `done` | 主从同步进度标记 |
 
-**三个设计要点：**
 
-1. **value 和序号绑定**（`v%05d` 而不是固定串）—— 否则"张冠李戴"（key A 返回了 key B 的值）测不出来。
-2. **fill 和 verify 调同一个 `kv_build_case(i)`** —— 两个独立进程不需要传递期望值，天然一致。
-3. **哨兵必须是字典序最大的 key**（`zzz_` 前缀）—— 全量同步按 key 有序遍历推送，
-   只有最后被推的那条到了，才能保证前面全部到了。
+### 内存测量脚本
 
-### 三个演示场景
+`scripts/` 下两个脚本，用于测量三种分配器下的内存占用。
 
-#### ① 增量持久化（10w 恢复）
-
-```bash
-# config.json: "mode": "incremental"
-make -s && rm -rf data
-./flash_kv &
-./testcase1            # 插 10w；SAVE 返回 -INVALID（只 WARN，不算失败）
-kill -9 %1
-./flash_kv &           # 重启：mmap 加载 appendonly.aof
-./testcase2            # 验 10w
-```
-
-#### ② 全量持久化（10w 恢复）
+| 脚本 | 作用 |
+|---|---|
+| `scripts/mem_stat.sh` | 读 `/proc/<pid>/status`，打印一次内存快照 |
+| `scripts/mem_bench.sh` | 依次编译并测量 pool / stdlib / jemalloc，汇总成表格 |
 
 ```bash
-# config.json: "mode": "snapshot"
-make -s && rm -rf data
-./flash_kv &
-./testcase1            # 插 10w + SAVE → +OK，生成 data/snapshot.aof
-kill -9 %1
-./flash_kv &           # 重启：mmap 加载 snapshot.aof
-./testcase2            # 验 10w
+chmod +x scripts/*.sh
+./scripts/mem_bench.sh
 ```
 
-#### ③ 主从同步（10w 全量 + 5w 增量 = 15w）
+它做四件事：
 
-```bash
-# VM1
-./flash_kv &
-./testcase1            # 插 10w + 哨兵1
-./testcase2            # 验主节点 10w
+1. 用 `make ALLOC=pool|stdlib|jemalloc` 编出三个二进制，放进 `build/`
+2. 每个态：清 `data/` → 起服务 → 采「开始」
+3. 跑 `test/testcase1` 插入 10w 条（**施压**）
+4. 再采「结束」，同时读出内核记录的峰值
 
-# VM2
-./flash_kv_slave       # 连 VM1 → SYNC → 全量拉取 10w
+输出形如：
 
-# VM1
-./testcase3            # 再插 5w + 哨兵2（走增量广播）
-./testcase4            # 等两个哨兵 → 验从节点 15w
+```
+───── ALLOC=pool ─────
+开始    VSS=   15464 kB RSS=    1876 kB | 峰值 VSS=   15464 kB  RSS峰值=    1876 kB
+结束    VSS=   26156 kB RSS=   12628 kB | 峰值 VSS=   27320 kB  RSS峰值=   13564 kB
 ```
 
-`testcase4` 会先等 `zzz_sentinel`（全量 10w 到齐）再等 `zzz_sentinel2`（增量 5w 追上），
-两个都到了才开始比对 —— 否则会把"还没同步完"误判成"数据不一致"。
+三个采集点的含义：
+
+| 采集点 | 时刻 | 服务器状态 |
+|---|---|---|
+| **开始** | 启动后 1 秒，`testcase1` 还没跑 | 空库 |
+| **结束** | `testcase1` 退出后 0.5 秒 | 10w 条数据都在内存里 |
+| **峰值** | 不需要单独采 —— 就是「结束」那次读到的 `VmPeak`/`VmHWM` | 整个生命周期的最大值 |
+
+> 「峰值」不是采样出来的，是内核在 `VmPeak`（VSS 最大值）和 `VmHWM`（RSS 最大值）
+> 里自动记录的历史水位，读一次即可。
+>
+> 被测量的是 `flash_kv` 进程；`testcase1` 只是往它灌数据的另一个进程，自身内存与结论无关。
 
 
 ---
 
 ## 性能数据
 
-> 数据待补。测量条件：`-O2` 构建、单机、10w 条数据、取 3 次中位数。
+### 内存三态（10w 条数据）
 
-| 场景 | 数据量 | 耗时 | 吞吐 | 备注 |
+> 测量条件：`-O0` 构建、单机、单次运行；数据来自 `/proc/<pid>/status`。
+> jemalloc 设置了 `MALLOC_CONF=narenas:1` 限制 arena 数量。
+
+| 分配器 | RSS 开始 | RSS 峰值 | RSS 结束 | 每条数据 |
 |---|---|---|---|---|
-| 插入（SKIPLIST_S） | 10w | — | — | — |
-| 插入（HASH_S） | 10w | — | — | — |
-| 插入（RBTREE_S） | 10w | — | — | — |
-| 插入（ARRAY_S） | 10w | — | — | — |
-| 重启加载 + 校验（mmap） | 10w | — | — | 含 `testcase2` 的比对时间 |
-| SAVE 全量落盘 | 10w | — | — | io_uring 写 + fsync |
-| 主从全量同步 | 10w | — | — | 主节点推送 + 从节点重放 |
-| 主从增量广播 | 5w | — | — | 逐条广播 |
-| 内存三态 · 无池 | 10w | VSS/RSS | — | 开始 / 峰值 / 结束 |
-| 内存三态 · 内存池 | 10w | VSS/RSS | — | 同上 |
-| 内存三态 · jemalloc | 10w | VSS/RSS | — | 同上 |
+| glibc（`ALLOC=stdlib`） | 1884 kB | 17160 kB | 16508 kB | ≈ 150 B |
+| **内存池（`ALLOC=pool`）** | 1876 kB | 13564 kB | **12628 kB** | **≈ 110 B** |
+| jemalloc（`ALLOC=jemalloc`） | 4792 kB | 12932 kB | 12932 kB | ≈ 83 B |
 
----
+| 分配器 | VSS 开始 | VSS 峰值 | VSS 结束 |
+|---|---|---|---|
+| glibc | 15464 kB | 31156 kB | 29992 kB |
+| 内存池 | 15464 kB | 27320 kB | 26156 kB |
+| jemalloc | 36192 kB | 45408 kB | 45408 kB |
 
-## 已知限制
 
-| 限制 | 说明 |
-|---|---|
-| 不支持 `\0` | 存储层是 `char *` + `strlen`/`strcmp` 链路 |
-| key / value 不能为空 | 协议层允许，引擎层拒绝（回 `-INVALID`） |
-| `snapshot` 模式靠 SAVE 落盘 | 不发 SAVE 就什么都不写，崩溃即丢 |
-| 从节点不落盘 | 纯内存重放，重启需重新全量拉取 |
-| 从节点未做只读拦截 | 客户端写从节点会写进本地引擎，下次全量时被覆盖 |
-| 断线只能重新全量 | 没有 offset / 环形缓冲，重连即重灌 |
-| 主节点靠发送失败发现从节点断开 | 惰性检测，无心跳 |
-| 单线程 | 全量 dump / 全量推送期间会阻塞其他请求 |
-| io_uring 同步语义 | 每条写"提交即等"，拿不到批量提交的吞吐收益（换取崩溃语义与 `write()` 一致） |
-| 主从模块少量 `printf` 未接入日志 | 分级日志尚未覆盖全部路径 |
