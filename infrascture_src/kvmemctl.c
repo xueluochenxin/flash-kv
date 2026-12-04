@@ -13,42 +13,35 @@ void  kv_mempool_init(void)    { }
 void  kv_mempool_destroy(void) { }
 #else
 struct kv_mempool_ctl KV_mempool_ctl;
-static const size_t kClassSize[KVP_LEVEL] = {
-    16, 32, 64, 128, 256, 512, 1024, 2048, 4096};
-//
+static const size_t kUsableSize[KVP_LEVEL] = {  
+     8,   16,   24,   32,   48,   64,   96,  128,
+   192,  256,  384,  512,  768, 1024, 2048, 4088
+};//此处数字对应实际可用字节大小
 void kv_mempool_init(void)
 {
     memset(&KV_mempool_ctl, 0, sizeof(struct kv_mempool_ctl));
     KV_mempool_ctl.bigblock = NULL;
     for (int i = 0; i < KVP_LEVEL; ++i)
     {
-        KV_mempool_ctl.pool[i].blocksize = kClassSize[i];
-        KV_mempool_ctl.pool[i].chunks = NULL;
-        KV_mempool_ctl.pool[i].freelist = NULL;
+    KV_mempool_ctl.pool[i].blocksize = kUsableSize[i] + KVP_HEAD_SIZE;   // ← 加 8
+    KV_mempool_ctl.pool[i].chunks    = NULL;
+    KV_mempool_ctl.pool[i].freelist  = NULL;
     }
 }
 
 int kv_mempool_caculatelevel(int size) // 返回值小于0代表出错，返回KVP_CLS_LARGE表示需要单独malloc
 {
-    if (size > PAGE_SIZE - KVP_HEAD_SIZE)
-    {
+    if (size > PAGE_SIZE - KVP_HEAD_SIZE)      /* > 4088 → 大块 */
         return KVP_CLS_LARGE;
-    }
     if (size < 0)
-    {
         return -1;
-    }
+
     int i = 0;
-    while (i<KVP_LEVEL)
+    while (i < KVP_LEVEL)
     {
-        if ((size_t)size <= kClassSize[i] - 8)
-        {
+        if ((size_t)size <= kUsableSize[i])    /* ← 直接比可用大小 */
             break;
-        }
-        else
-        {
-            i++;
-        }
+        i++;
     }
     return (i < KVP_LEVEL) ? i : KVP_CLS_LARGE;
 }

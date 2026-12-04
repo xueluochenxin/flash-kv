@@ -1,0 +1,4 @@
+[2026-12-04 17:22:08] [INFO ] flash_kvstore.c:156  主节点 监听 0.0.0.0:8888  本机标识=192.168.74.128  持久化=snapshot
+[2026-12-04 17:22:08] [INFO ] flash_kvstore.c:183  已加载快照 ./data/snapshot.aof
+[2026-12-04 17:22:08] [INFO ] kv_persist.c:141  持久化: 全量模式，AOF 不落盘（仅广播）
+[2026-12-04 17:22:10] [INFO ] kv_persist.c:243  快照已落盘: ./data/snapshot.aof（io_uring）

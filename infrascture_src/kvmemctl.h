@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #define PAGE_SIZE 4096
-#define KVP_LEVEL      9
+#define KVP_LEVEL      16
 #define KVP_HEAD_SIZE         8           /* 块头大小 */
 #define KVP_FREE       0x5A5A  //23130 
 #define KVP_USED        0xA5A5   //42405  ALIVE DEAD是按位取反的
