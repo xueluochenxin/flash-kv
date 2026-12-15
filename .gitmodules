@@ -1,0 +1,3 @@
+[submodule "ntyco"]
+	path = ntyco
+	url = http://gitlab.0voice.com/LiuHangxiao/flash-kv-ntyco.git
