@@ -289,3 +289,11 @@ c
 | 主从模块少量 `printf` 未接入日志 | 分级日志尚未覆盖全部路径 |
 
 //2026 12.12 test
+## kvstore二开，第二次功能演示，King，26年12月5日
+- NtyCo作为kvstore的submodule，通过git submodule update --init下载代码
+- testcase需要打印执行数量，耗时，rps。
+- 增量持久化文件可以保存redis的resp格式
+- 全量持久化文件保存数据集。
+- 批量处理需要有对应测试用例。
+- 主从同步有两部分数据同步，已有数据同步用rdma实现，实时数据同步用ebpf。
+- 测出无内存池，内存池，jemalloc的虚拟内存与物理内存，开始状态，峰值状态，结束状态。 用htop测试一组
