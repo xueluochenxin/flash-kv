@@ -93,8 +93,18 @@ LDLIBS += $(NET_LIBS) -luring
 TEST_SRCS := $(wildcard $(TEST_DIR)/testcase*.c)
 TEST_BINS := $(TEST_SRCS:.c=)
 
-TEST_DEPS := $(TEST_DIR)/common.c $(TEST_DIR)/common.h \
-             $(SRC_DIR)/kv_conf.c $(INCLUDE_DIR)/kv_conf.h
+# 每个 testcase 都要链接的测试支持代码
+TEST_SUPPORT_SRC := $(TEST_DIR)/test_action.c \
+                    $(TEST_DIR)/test_conn_recv.c \
+                    $(TEST_DIR)/test_data.c \
+                    $(SRC_DIR)/kv_conf.c
+
+TEST_SUPPORT_HDR := $(TEST_DIR)/test_action.h \
+                    $(TEST_DIR)/test_conn_recv.h \
+                    $(TEST_DIR)/test_data.h \
+                    $(INCLUDE_DIR)/kv_conf.h
+
+TEST_DEPS := $(TEST_SUPPORT_SRC) $(TEST_SUPPORT_HDR)
 
 # ── 默认目标：两个二进制 + 全部 testcase ─────────────────────
 all: $(TARGET) $(SLAVE_TARGET) $(TEST_BINS)
@@ -112,12 +122,12 @@ $(SLAVE_TARGET): $(SLAVE_DIR)/slave_main.c $(COMMON_SRC) $(HDRS)
 	      $(SLAVE_DIR)/slave_main.c $(COMMON_SRC) -o $@ $(LDLIBS)
 	@echo "== 完成 $@ =="
 
-# ── testcase：每个 .c 单独编一个，链接 common.c + kv_conf.c ─────
+# ── testcase：每个 .c 单独编一个，链接测试支持代码 + kv_conf.c ──
 test: $(TEST_BINS)
 
 $(TEST_DIR)/%: $(TEST_DIR)/%.c $(TEST_DEPS)
 	@echo "== 构建测试 $@ =="
-	$(CC) $(CFLAGS) $(CPPFLAGS) $< $(TEST_DIR)/common.c $(SRC_DIR)/kv_conf.c \
+	$(CC) $(CFLAGS) $(CPPFLAGS) $< $(TEST_SUPPORT_SRC) \
 	      -o $@ $(LDLIBS)
 	@echo "== 完成 $@ =="
 
