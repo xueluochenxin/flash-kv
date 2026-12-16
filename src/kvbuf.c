@@ -83,9 +83,11 @@ int kvbuf_append(kvbuf *b, const char *data, size_t n)
  *   返回 1 → 数据不够，等下次 recv
  *   返回 -1 → 格式错（非数字、位数超 10、不是 \r\n 结尾）
  */
-static int parse_decimal(const char *p, size_t avail, size_t *out, size_t *next)
+static int parse_decimal(const char *p, size_t avail, char marker,size_t *out, size_t *next)
 {
-    size_t i = 0, v = 0;
+    if (avail == 0) return 1;
+    if (p[0] != marker) return -1;
+    size_t i = 1, v = 0;
 
     while (i < avail && p[i] != '\r') {
         if (p[i] < '0' || p[i] > '9')       return -1;
@@ -113,7 +115,7 @@ static int scan_frame(const char *base, size_t avail,
                       int *argc, size_t *lens, size_t *offs, size_t *end)
 {
     size_t v = 0, next = 0;
-    int rc = parse_decimal(base, avail, &v, &next);
+    int rc = parse_decimal(base, avail, '*',&v, &next);
 
     if (rc != 0) return rc;
     if (v < 1 || v > (size_t)KV_MAX_ARG) return -1;
@@ -124,7 +126,7 @@ static int scan_frame(const char *base, size_t avail,
     for (int i = 0; i < n; i++) {
         if (pos >= avail) return 1;
 
-        rc = parse_decimal(base + pos, avail - pos, &v, &next);
+        rc = parse_decimal(base + pos, avail - pos,'$', &v, &next);
         if (rc != 0) return rc;
         if (v > (size_t)KV_MAX_ARG_LEN) return -1;
 

@@ -171,14 +171,14 @@ static int dump_one(char *k, char *v, void *arg)
     size_t    vlen = strlen(v);
     int       hn;
 
-    hn = snprintf(head, sizeof(head), "3\r\n3\r\nSET\r\n%zu\r\n", klen);
+    hn = snprintf(head, sizeof(head), "*3\r\n$3\r\nSET\r\n$%zu\r\n", klen);
     if (hn <= 0) return -1;
 
     if (kvbuf_append(&c->buf, head, (size_t)hn) != 0) return -1;
     if (kvbuf_append(&c->buf, k, klen) != 0)          return -1;
     if (kvbuf_append(&c->buf, "\r\n", 2) != 0)        return -1;
 
-    hn = snprintf(head, sizeof(head), "%zu\r\n", vlen);
+    hn = snprintf(head, sizeof(head), "$%zu\r\n", vlen);
     if (hn <= 0) return -1;
 
     if (kvbuf_append(&c->buf, head, (size_t)hn) != 0) return -1;

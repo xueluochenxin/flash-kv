@@ -69,7 +69,7 @@ static int frame_append_arg(char *buf, size_t bufsz, size_t *off,
                             const char *s, size_t n)
 {
     char head[32];
-    int  hn = snprintf(head, sizeof(head), "%zu\r\n", n);
+    int  hn = snprintf(head, sizeof(head), "$%zu\r\n", n);
     if (hn <= 0 || (size_t)hn >= sizeof(head)) return -1;
 
     if (frame_append_bytes(buf, bufsz, off, head, (size_t)hn) != 0) return -1;
@@ -83,7 +83,7 @@ static int frame_set(char *buf, size_t bufsz,
 {
     size_t off = 0;
 
-    if (frame_append_bytes(buf, bufsz, &off, "3\r\n", 3) != 0) return -1;
+    if (frame_append_bytes(buf, bufsz, &off, "*3\r\n", 4) != 0) return -1;
     if (frame_append_arg(buf, bufsz, &off, "SET", 3) != 0)   return -1;
     if (frame_append_arg(buf, bufsz, &off, key, klen) != 0)  return -1;
     if (frame_append_arg(buf, bufsz, &off, val, vlen) != 0)  return -1;
@@ -94,7 +94,7 @@ static int frame_get(char *buf, size_t bufsz, const char *key, size_t klen)
 {
     size_t off = 0;
 
-    if (frame_append_bytes(buf, bufsz, &off, "2\r\n", 3) != 0) return -1;
+    if (frame_append_bytes(buf, bufsz, &off, "*2\r\n", 4) != 0) return -1;
     if (frame_append_arg(buf, bufsz, &off, "GET", 3) != 0)   return -1;
     if (frame_append_arg(buf, bufsz, &off, key, klen) != 0)  return -1;
     return (int)off;
@@ -104,7 +104,7 @@ static int frame_del(char *buf, size_t bufsz, const char *key, size_t klen)
 {
     size_t off = 0;
 
-    if (frame_append_bytes(buf, bufsz, &off, "2\r\n", 3) != 0) return -1;
+    if (frame_append_bytes(buf, bufsz, &off, "*2\r\n", 4) != 0) return -1;
     if (frame_append_arg(buf, bufsz, &off, "DEL", 3) != 0)   return -1;
     if (frame_append_arg(buf, bufsz, &off, key, klen) != 0)  return -1;
     return (int)off;
@@ -114,7 +114,7 @@ static int frame_exist(char *buf, size_t bufsz, const char *key, size_t klen)
 {
     size_t off = 0;
 
-    if (frame_append_bytes(buf, bufsz, &off, "2\r\n", 3) != 0) return -1;
+    if (frame_append_bytes(buf, bufsz, &off, "*2\r\n", 4) != 0) return -1;
     if (frame_append_arg(buf, bufsz, &off, "EXIST", 5) != 0) return -1;
     if (frame_append_arg(buf, bufsz, &off, key, klen) != 0)  return -1;
     return (int)off;
@@ -125,7 +125,7 @@ static int frame_cmd(char *buf, size_t bufsz, const char *cmd)
     size_t off = 0;
     size_t n   = strlen(cmd);
 
-    if (frame_append_bytes(buf, bufsz, &off, "1\r\n", 3) != 0) return -1;
+    if (frame_append_bytes(buf, bufsz, &off, "*1\r\n", 4) != 0) return -1;
     if (frame_append_arg(buf, bufsz, &off, cmd, n) != 0)     return -1;
     return (int)off;
 }

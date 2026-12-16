@@ -10,21 +10,14 @@
 /* ══════════ 从节点表 ══════════ */
 
 #define MAX_SLAVES 8
-typedef struct {
-    int   fd;        /* 从节点连接 */
+typedef struct
+{
+    int fd; /* 从节点连接 */
 } slave_t;
 
 static slave_t g_slaves[MAX_SLAVES];
-static int     g_slave_count = 0;
-//不同网络层通用
-
-
-
-
-
-
-
-
+static int g_slave_count = 0;
+// 不同网络层通用
 
 /* ══════════ 主节点：发全量 ══════════ */
 
@@ -32,20 +25,26 @@ static int     g_slave_count = 0;
    和 dump_one 的唯一区别：那个写 FILE*，这个写 kvbuf。 */
 static int sync_one(char *k, char *v, void *arg)
 {
-    kvbuf *b    = (kvbuf *)arg;
-    char   head[64];
+    kvbuf *b = (kvbuf *)arg;
+    char head[64];
     size_t klen = strlen(k);
     size_t vlen = strlen(v);
 
-    int hn = snprintf(head, sizeof(head), "3\r\n3\r\nSET\r\n%zu\r\n", klen);
-    if (hn <= 0 || kvbuf_append(b, head, (size_t)hn) != 0) return -1;
-    if (kvbuf_append(b, k, klen) != 0)                     return -1;
-    if (kvbuf_append(b, "\r\n", 2) != 0)                   return -1;
+    int hn = snprintf(head, sizeof(head), "*3\r\n$3\r\nSET\r\n$%zu\r\n", klen);
+    if (hn <= 0 || kvbuf_append(b, head, (size_t)hn) != 0)
+        return -1;
+    if (kvbuf_append(b, k, klen) != 0)
+        return -1;
+    if (kvbuf_append(b, "\r\n", 2) != 0)
+        return -1;
 
-    hn = snprintf(head, sizeof(head), "%zu\r\n", vlen);
-    if (hn <= 0 || kvbuf_append(b, head, (size_t)hn) != 0) return -1;
-    if (kvbuf_append(b, v, vlen) != 0)                     return -1;
-    if (kvbuf_append(b, "\r\n", 2) != 0)                   return -1;
+    hn = snprintf(head, sizeof(head), "$%zu\r\n", vlen);
+    if (hn <= 0 || kvbuf_append(b, head, (size_t)hn) != 0)
+        return -1;
+    if (kvbuf_append(b, v, vlen) != 0)
+        return -1;
+    if (kvbuf_append(b, "\r\n", 2) != 0)
+        return -1;
 
     return 0;
 }
@@ -58,32 +57,36 @@ static int repl_full_sync(int fd)
     kvbuf buf;
     kvbuf_init(&buf);
 
-    if (kv_store_foreach(sync_one, &buf) != 0) {
+    if (kv_store_foreach(sync_one, &buf) != 0)
+    {
         kvbuf_destroy(&buf);
         return -1;
     }
 
     int rc = 0;
     if (buf.len > 0)
-        rc = kv_net_push(fd, buf.p, buf.len);    /*  原来的 nty_send */
+        rc = kv_net_push(fd, buf.p, buf.len); /*  原来的 nty_send */
 
     kvbuf_destroy(&buf);
     return rc;
-
 }
 
 /* SYNC 命令的执行体：登记从节点 → 推全量 */
 int kv_repl_sync_hook(int conn_fd)
 {
-    if (conn_fd < 0)                 return -1;
-    if (g_slave_count >= MAX_SLAVES) return -1;
+    if (conn_fd < 0)
+        return -1;
+    if (g_slave_count >= MAX_SLAVES)
+        return -1;
 
     for (int i = 0; i < g_slave_count; i++)
-        if (g_slaves[i].fd == conn_fd) return 0;
+        if (g_slaves[i].fd == conn_fd)
+            return 0;
 
     g_slaves[g_slave_count++].fd = conn_fd;
 
-    if (repl_full_sync(conn_fd) != 0) {
+    if (repl_full_sync(conn_fd) != 0)
+    {
         g_slave_count--;
         return -1;
     }
@@ -103,12 +106,14 @@ int kv_repl_master_init(void)
 /* 把一条写命令推给所有从节点 */
 void kv_repl_broadcast(const char *raw, size_t len)
 {
-    for (int i = 0; i < g_slave_count; ) {
-        if (kv_net_push(g_slaves[i].fd, raw, len) != 0) {
+    for (int i = 0; i < g_slave_count;)
+    {
+        if (kv_net_push(g_slaves[i].fd, raw, len) != 0)
+        {
             printf("[master] 从节点 fd=%d 断开\n", g_slaves[i].fd);
             kv_net_close(g_slaves[i].fd);
             g_slaves[i] = g_slaves[--g_slave_count];
-            continue;                 /* 不 i++，重查该位置 */
+            continue; /* 不 i++，重查该位置 */
         }
         i++;
     }
@@ -116,8 +121,13 @@ void kv_repl_broadcast(const char *raw, size_t len)
 
 void kv_repl_on_close(int fd)
 {
-    for (int i = 0; i < g_slave_count; ) {
-        if (g_slaves[i].fd != fd) { i++; continue; }
+    for (int i = 0; i < g_slave_count;)
+    {
+        if (g_slaves[i].fd != fd)
+        {
+            i++;
+            continue;
+        }
 
         printf("[master] 从节点 fd=%d 关闭，移出列表\n", fd);
         g_slaves[i] = g_slaves[--g_slave_count];
@@ -128,7 +138,8 @@ void kv_repl_on_close(int fd)
 int kv_repl_is_slave_fd(int fd)
 {
     for (int i = 0; i < g_slave_count; i++)
-        if (g_slaves[i].fd == fd) return 1;
+        if (g_slaves[i].fd == fd)
+            return 1;
     return 0;
 }
 
@@ -137,13 +148,11 @@ int kv_repl_is_slave_fd(int fd)
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include "coroutinue.h"
-static int  g_is_slave    = 0;
+static int g_is_slave = 0;
 static char g_master_ip[64] = {0};
-static int  g_master_port   = 0;
+static int g_master_port = 0;
 static kv_handler_fn g_protocol = NULL;
 /* ══════════ 从节点：拉数据 + 重放 ══════════ */
-
-
 
 /*
  * 从节点主循环：连主节点 → 发 SYNC → 清库 → 持续接收重放 → 断开重连。
@@ -156,15 +165,20 @@ static void repl_slave_coro(void *arg)
     while (1)
     {
         int fd = nty_socket(AF_INET, SOCK_STREAM, 0);
-        if (fd < 0) { nty_coroutine_sleep(3000); continue; }
+        if (fd < 0)
+        {
+            nty_coroutine_sleep(3000);
+            continue;
+        }
 
         struct sockaddr_in a;
         memset(&a, 0, sizeof(a));
         a.sin_family = AF_INET;
-        a.sin_port   = htons((unsigned short)g_master_port);
+        a.sin_port = htons((unsigned short)g_master_port);
         inet_pton(AF_INET, g_master_ip, &a.sin_addr);
 
-        if (nty_connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+        if (nty_connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
+        {
             printf("[slave] 连不上 %s:%d，10 秒后重试\n", g_master_ip, g_master_port);
             nty_close(fd);
             nty_coroutine_sleep(10000);
@@ -172,9 +186,9 @@ static void repl_slave_coro(void *arg)
         }
 
         printf("[slave] 已连接主节点 %s:%d\n", g_master_ip, g_master_port);
-
-        nty_send(fd, "1\r\n4\r\nSYNC\r\n", 12, 0);   /* 12 字节，别数错 */
-        kv_store_clear();                /* 先清空，再重灌，避免旧 key 残留 */
+        static const char sync_req[] = "*1\r\n$4\r\nSYNC\r\n";
+        nty_send(fd, sync_req, sizeof(sync_req) - 1, 0);
+        kv_store_clear(); /* 先清空，再重灌，避免旧 key 残留 */
 
         kvbuf rbuf, sbuf;
         kvbuf_init(&rbuf);
@@ -182,18 +196,22 @@ static void repl_slave_coro(void *arg)
 
         size_t total = 0;
 
-        while (1) {
-            if (kvbuf_reserve(&rbuf, rbuf.len + 4096) != 0) break;
+        while (1)
+        {
+            if (kvbuf_reserve(&rbuf, rbuf.len + 4096) != 0)
+                break;
 
             int n = nty_recv(fd, rbuf.p + rbuf.len, rbuf.cap - rbuf.len, 0);
-            if (n <= 0) break;           /* 主节点断开 */
+            if (n <= 0)
+                break; /* 主节点断开 */
 
             rbuf.len += (size_t)n;
-            total    += (size_t)n;
-            sbuf.len  = 0;               /* 重放时的应答没意义 */
+            total += (size_t)n;
+            sbuf.len = 0; /* 重放时的应答没意义 */
 
             /* ★ 和 kv_load 读文件、和主节点收客户端命令，同一个函数 */
-            if (kvbuf_process(&rbuf, &sbuf, g_protocol, fd) != 0) break;
+            if (kvbuf_process(&rbuf, &sbuf, g_protocol, fd) != 0)
+                break;
         }
 
         printf("[slave] 与主节点断开，本次收到 %zu 字节\n", total);
@@ -202,7 +220,7 @@ static void repl_slave_coro(void *arg)
         kvbuf_destroy(&sbuf);
         nty_close(fd);
 
-        nty_coroutine_sleep(3000);       /* 3 秒后重连 */
+        nty_coroutine_sleep(3000); /* 3 秒后重连 */
     }
 }
 
@@ -212,8 +230,8 @@ int kv_repl_slave_start(const char *master_ip, int master_port,
     if (master_ip == NULL || handler == NULL)
         return -1;
 
-    g_is_slave    = 1;
-    g_protocol    = handler;
+    g_is_slave = 1;
+    g_protocol = handler;
     g_master_port = master_port;
     snprintf(g_master_ip, sizeof(g_master_ip), "%s", master_ip);
 
@@ -224,4 +242,3 @@ int kv_repl_slave_start(const char *master_ip, int master_port,
 }
 
 int kv_repl_is_slave(void) { return g_is_slave; }
-
