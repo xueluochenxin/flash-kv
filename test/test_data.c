@@ -1,16 +1,36 @@
 #include "test_data.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
-/* 拼接两篇测试文章用的重复段落 */
-static const char *PARA =
+/* article_a 的 value：
+   中文句子、空行、英文句子，各一份；末尾不加换行。
+   英文句末原来 ~ 后面用于接 CRLF 的空格已去掉。 */
+static const char ARTICLE_A[] =
     "DeepSeek Harness 的 KV 存储把分帧、分词、持久化分成三层，"
     "每一层都只认长度不认分隔符。\r\n"
     "\r\n"
     "The quick brown fox jumps over the lazy dog. "
-    "0123456789 !@#$%^&*()_+-=[]{}|;:'\",.<>/?`~ \r\n";
+    "0123456789 !@#$%^&*()_+-=[]{}|;:'\",.<>/?`~";
+
+/* article_b 的 value：
+   标题 + 三段正文，标题和段落之间、各段之间各空一行；
+   中英文、数字、标点、符号保持原样；末尾不加换行。 */
+static const char ARTICLE_B[] =
+    "My Code Test 小文章\r\n"
+    "\r\n"
+    "今天我在做一个 simple code test，主要想看看程序能不能正确读取 mixed Chinese and English text。"
+    "这个 test 不复杂，但是需要一些中文、English words、numbers like 12345，"
+    "还有一些 punctuation：逗号、句号、问号？"
+    "当然，也可以有 simple symbols like @、#、$。\r\n"
+    "\r\n"
+    "我打开 editor，写了一句：“Hello 世界，this is a test.” "
+    "然后 run 一下，看看 output 是否 normal。"
+    "如果 result 正确，说明 text processing 基本 OK；"
+    "如果 not correct，我就 check 一下 encoding、spaces 和 line breaks。\r\n"
+    "\r\n"
+    "总之，这是一篇很 simple 的 mixed-language article，"
+    "用来做 code testing 应该够用了。Good luck!";
 
 /* i = 0..11 的 key 是固定值，12 以后是 k%05d */
 static const char *const FIXED_KEYS[12] = {
@@ -18,53 +38,16 @@ static const char *const FIXED_KEYS[12] = {
     "cn_key", "k7", "k8", "  spaced key  ", "k10", "k11"
 };
 
-/* 0、1 是两篇长文章，运行时生成；2..11 是固定的小 value */
+/* 0、1 直接使用上面的 ARTICLE_A、ARTICLE_B；2..11 是固定的小 value */
 static const char *const FIXED_VALUES[12] = {
     NULL, NULL,
     "v2", "hello world", "line1\r\nline2", "line1\nline2",
     "中文值", "quote\"and'apos", "  padded  ", "v9", "INEXIST", "+OK"
 };
 
-static char  *g_art_a = NULL;
-static size_t g_art_a_len = 0;
-static char  *g_art_b = NULL;
-static size_t g_art_b_len = 0;
-
-static char *make_article(size_t target, size_t *out_len)
-{
-    size_t plen = strlen(PARA);
-    size_t n    = target / plen + 1;
-    char  *p    = (char *)malloc(n * plen + 1);
-
-    if (p == NULL) {
-        fprintf(stderr, "make_article: 内存不足\n");
-        exit(1);
-    }
-
-    for (size_t i = 0; i < n; i++)
-        memcpy(p + i * plen, PARA, plen);
-
-    *out_len = n * plen;
-    return p;
-}
-
-void test_data_init(void)
-{
-    if (g_art_a != NULL) return;
-
-    g_art_a = make_article(4 * 1024,  &g_art_a_len);
-    g_art_b = make_article(32 * 1024, &g_art_b_len);
-}
-
 static void copy_literal(char *dst, size_t *len, const char *s)
 {
     size_t n = strlen(s);
-    memcpy(dst, s, n);
-    *len = n;
-}
-
-static void copy_bytes(char *dst, size_t *len, const char *s, size_t n)
-{
     memcpy(dst, s, n);
     *len = n;
 }
@@ -85,11 +68,13 @@ void test_data_build_case(int i,
     test_data_build_key(i, key, klen);
 
     if (i == 0) {
-        if (g_art_a == NULL) test_data_init();
-        copy_bytes(val, vlen, g_art_a, g_art_a_len);
+        size_t n = sizeof(ARTICLE_A) - 1;
+        memcpy(val, ARTICLE_A, n);
+        *vlen = n;
     } else if (i == 1) {
-        if (g_art_b == NULL) test_data_init();
-        copy_bytes(val, vlen, g_art_b, g_art_b_len);
+        size_t n = sizeof(ARTICLE_B) - 1;
+        memcpy(val, ARTICLE_B, n);
+        *vlen = n;
     } else if (i >= 2 && i < 12) {
         copy_literal(val, vlen, FIXED_VALUES[i]);
     } else {

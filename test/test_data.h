@@ -13,8 +13,6 @@
 #define TEST_SENTINEL1      "zzz_sentinel"//哨兵
 #define TEST_SENTINEL2      "zzz_sentinel2"
 
-/* 提前生成两篇测试文章；test_data_build_case 也会在需要时自动调用 */
-void test_data_init(void);
 
 /* 只生成 key，删除类测试使用 */
 void test_data_build_key(int i, char *key, size_t *klen);

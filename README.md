@@ -133,7 +133,7 @@ make clean && make -s ALLOC=jemalloc && ldd flash_kv | grep jemalloc
 
 | 值 | 启动时读 | 运行时写 | `SAVE` 应答 | 崩溃后能恢复到 |
 |---|---|---|---|---|
-| `snapshot` | 只读 `data/snapshot.aof` | **不写任何文件**（只向从节点广播） | `+OK`（写快照） | **只有 SAVE 过的数据** |
+| `snapshot` | 只读 `data/dump.rdb` | **不写任何文件**（只向从节点广播） | `+OK`（写快照） | **只有 SAVE 过的数据** |
 | `incremental` | 只读 `data/appendonly.aof` | 每条写命令追加 AOF（io_uring） | `-INVALID`（拒绝） | **每一条**（`kill -9` 也安全） |
 
 
@@ -141,26 +141,16 @@ make clean && make -s ALLOC=jemalloc && ldd flash_kv | grep jemalloc
 
 ## 协议
 
-### 请求格式：全参数长度前缀
-
-```
-<argc>\r\n
-<len1>\r\n<data1>\r\n
-<len2>\r\n<data2>\r\n
-...
-```
+### 请求格式：RESP
 
 **`SET KEY VALUE` 的线上字节：**
 
 ```
-3\r\n            参数个数 = 3
-3\r\nSET\r\n     第 1 个参数：长度 3
-3\r\nKEY\r\n     第 2 个参数：长度 3
-5\r\nVALUE\r\n   第 3 个参数：长度 5
+*3\r\n
+$3\r\nSET\r\n
+$3\r\nKEY\r\n
+$5\r\nVALUE\r\n
 ```
-
-**边界由长度决定，不由分隔符决定** —— 所以 key/value 里可以有空格、`\r`、`\n`、引号、UTF-8。
-`len` 是**字节数**，不是字符数（一个汉字 3 字节）。
 
 ### 命令
 
@@ -174,7 +164,7 @@ make clean && make -s ALLOC=jemalloc && ldd flash_kv | grep jemalloc
 | `SAVE` | — | `+OK` | `-INVALID`（增量模式）/ `-WRONG` |
 | `SYNC` | — | （无应答） | — |
 
-`SET` 的语义是 **upsert**：key 已存在则覆盖 value。
+`SET` ：key 已存在则覆盖 value。
 
 `SYNC` 不返回任何字节：主节点把该连接登记为从节点，随后全量数据直接推过去，
 这条连接从此改由推送驱动，不再处理客户端命令。
@@ -189,8 +179,7 @@ make clean && make -s ALLOC=jemalloc && ldd flash_kv | grep jemalloc
 | `$-1` | 空值（不存在） | `$-1\r\n` |
 | `:` | 数字 / 布尔 | `:1\r\n` |
 
-**用 `$` 而不是文本，是为了让"值"和"状态"永不撞车** —— 一个值恰好等于 `INEXIST`
-或 `+OK` 时也不会被误判。
+
 
 ### 限制
 
@@ -208,7 +197,7 @@ make clean && make -s ALLOC=jemalloc && ldd flash_kv | grep jemalloc
 
 ## 测试方案
 
-### 四个测试程序（随 `make` 一起编译，无命令行参数）
+### 五个测试程序（随 `make` 一起编译，无命令行参数）
 
 | 程序 | 连谁 | 干什么 |
 |---|---|---|
@@ -216,6 +205,7 @@ make clean && make -s ALLOC=jemalloc && ldd flash_kv | grep jemalloc
 | `test/testcase2` | 主节点 | 读 `i = 0..99999` 逐条比对 |
 | `test/testcase3` | 主节点 | 插入 `i = 100000..149999`（5w）+ 哨兵2 |
 | `test/testcase4` | 从节点 | 等两个哨兵 → 读 `i = 0..149999`（15w）逐条比对 |
+| `test/testcase5` | 主节点 | 删除 `i = 0..99999`（10w）并校验不存在；需在 testcase1→2 之后运行 |
 
 
 ### 插入的数据构成
@@ -224,8 +214,8 @@ make clean && make -s ALLOC=jemalloc && ldd flash_kv | grep jemalloc
 
 | `i` | key | value | 覆盖的场景 |
 |---|---|---|---|
-| 0 | `article_a` | 约 4.2KB 文章（中英混排 + 空行） | 大 value + CRLF |
-| 1 | `article_b` | 约 32.8KB 文章 | 更大的 value |
+| 0 | `article_a` | 中文句子 + 空行 + 英文句子，各一份 | 中英混排、CRLF、特殊符号 |
+| 1 | `article_b` | `My Code Test 小文章`（标题 + 三段正文） | 中英混排、数字、中文/英文标点、符号 |
 | 2 | `my key` | `v2` | **key 含空格** |
 | 3 | `k3` | `hello world` | value 含空格 |
 | 4 | `k4` | `line1\r\nline2` | value 含 CRLF |

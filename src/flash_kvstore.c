@@ -71,7 +71,7 @@ int protocol(int argc, char **argv, size_t *argvlen, char *response, int conn_fd
         if (g_persist_mode != PERSIST_SNAPSHOT)
             return kv_reply(response, "-INVALID\r\n", 10);
 
-        if (kv_dump(SNAPSHOT) != 0)
+        if (kv_snapshot_save(SNAPSHOT) != 0)
             return kv_reply(response, "-WRONG\r\n", 8);
 
         return kv_reply(response, "+OK\r\n", 5);
@@ -175,8 +175,10 @@ int main(void)
             return -1;
         }
         log_info("已加载 AOF %s", AOF_FILE);
-    } else {
-        if (kv_load_mmap(SNAPSHOT, protocol) != 0) {
+    } else 
+    {
+        if (kv_snapshot_load(SNAPSHOT, protocol) != 0)
+        {
             log_error("加载快照失败: %s", SNAPSHOT);
             return -1;
         }

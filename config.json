@@ -13,6 +13,6 @@
         "level": "info"
     },
     "persist": {
-        "mode": "incremental"
+        "mode": "snapshot"
     }
 }

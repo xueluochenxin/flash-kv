@@ -24,7 +24,7 @@ int main(void)
 
     printf("[INFO] 主节点 %s:%d，插入 %d 条\n", ip, port, TEST_N_FILL);
 
-    test_data_init();
+    //test_data_init();
 
     int fd = test_connect(ip, port);
     if (fd < 0) {

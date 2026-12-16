@@ -21,7 +21,7 @@ int main(void)
 
     printf("[INFO] 从节点 %s:%d，准备校验 %d 条\n", ip, port, TEST_N_TOTAL);
 
-    test_data_init();
+    //test_data_init();
 
     int fd = test_connect(ip, port);
     if (fd < 0) {

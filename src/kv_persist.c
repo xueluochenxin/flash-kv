@@ -1,5 +1,6 @@
 #include "kv_persist.h"
-
+#include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
@@ -152,53 +153,61 @@ int kv_write_hook_init(const char *aof_path, int enable_file)
     return 0;
 }
 
-/* ══════════════ 全量落盘（SAVE） ══════════════ */
+/* ══════════════ 全量快照：二进制 key/value 数据集 ══════════════ */
 
-#define DUMP_FLUSH_SIZE (1024 * 1024)   /* 攒够 1MB 就写一次，内存占用有界 */
+#define DUMP_FLUSH_SIZE     (1024 * 1024)
 
 typedef struct {
     int   fd;
     kvbuf buf;
 } dump_ctx;
 
-/* 遍历回调：把一条 kv 拼成一帧 SET，攒够一块就 uring 写一次。
-   返回非 0 会让遍历提前终止。 */
-static int dump_one(char *k, char *v, void *arg)
+static void snap_put_u32(unsigned char *p, uint32_t v)
+{
+    p[0] = (unsigned char)(v & 0xffu);
+    p[1] = (unsigned char)((v >> 8) & 0xffu);
+    p[2] = (unsigned char)((v >> 16) & 0xffu);
+    p[3] = (unsigned char)((v >> 24) & 0xffu);
+}
+
+static uint32_t snap_get_u32(const unsigned char *p)
+{
+    return (uint32_t)p[0]
+         | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16)
+         | ((uint32_t)p[3] << 24);
+}
+
+/* 遍历回调：写一条记录
+   key_len | key | value_len | value */
+static int snapshot_dump_one(char *k, char *v, void *arg)
 {
     dump_ctx *c = (dump_ctx *)arg;
-    char      head[64];
     size_t    klen = strlen(k);
     size_t    vlen = strlen(v);
-    int       hn;
+    unsigned char head[4];
 
-    hn = snprintf(head, sizeof(head), "*3\r\n$3\r\nSET\r\n$%zu\r\n", klen);
-    if (hn <= 0) return -1;
+    if (klen == 0 || vlen == 0 ||
+        klen > (size_t)KV_MAX_ARG_LEN || vlen > (size_t)KV_MAX_ARG_LEN)
+        return -1;
 
-    if (kvbuf_append(&c->buf, head, (size_t)hn) != 0) return -1;
-    if (kvbuf_append(&c->buf, k, klen) != 0)          return -1;
-    if (kvbuf_append(&c->buf, "\r\n", 2) != 0)        return -1;
+    snap_put_u32(head, (uint32_t)klen);
+    if (kvbuf_append(&c->buf, (const char *)head, sizeof(head)) != 0) return -1;
+    if (kvbuf_append(&c->buf, k, klen) != 0) return -1;
 
-    hn = snprintf(head, sizeof(head), "$%zu\r\n", vlen);
-    if (hn <= 0) return -1;
-
-    if (kvbuf_append(&c->buf, head, (size_t)hn) != 0) return -1;
-    if (kvbuf_append(&c->buf, v, vlen) != 0)          return -1;
-    if (kvbuf_append(&c->buf, "\r\n", 2) != 0)        return -1;
+    snap_put_u32(head, (uint32_t)vlen);
+    if (kvbuf_append(&c->buf, (const char *)head, sizeof(head)) != 0) return -1;
+    if (kvbuf_append(&c->buf, v, vlen) != 0) return -1;
 
     if (c->buf.len >= DUMP_FLUSH_SIZE) {
         if (kv_uring_write(c->fd, c->buf.p, c->buf.len) != 0)
             return -1;
-        c->buf.len = 0;      /* 同步写：数据已进页缓存，可安全复用这块内存 */
+        c->buf.len = 0;
     }
     return 0;
 }
 
-/*
- * 全量落盘：tmp + fsync + rename，全程 io_uring。
- *   - 写的是 tmp 文件，断电/崩溃时只会留下一个 tmp，正式快照不动
- *   - fsync 必须在 rename 之前：反了会得到"名字是新的、内容是空的"快照
- */
-int kv_dump(const char *path)
+int kv_snapshot_save(const char *path)
 {
     char     tmp[512];
     int      fd;
@@ -206,23 +215,19 @@ int kv_dump(const char *path)
     int      rc;
 
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-
     fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
-        log_error("kv_dump: 打不开 %s: %s", tmp, strerror(errno));
+        log_error("kv_snapshot_save: 打不开 %s: %s", tmp, strerror(errno));
         return -1;
     }
 
     ctx.fd = fd;
     kvbuf_init(&ctx.buf);
 
-    /* 遍历期间不 yield，所以拼出来的是"一个瞬间的一致状态" */
-    rc = kv_store_foreach(dump_one, &ctx);
+    rc = kv_store_foreach(snapshot_dump_one, &ctx);
 
-    /* 最后不满一块的尾巴 */
     if (rc == 0 && ctx.buf.len > 0)
         rc = kv_uring_write(fd, ctx.buf.p, ctx.buf.len);
-
     if (rc == 0)
         rc = kv_uring_fsync(fd);
 
@@ -235,13 +240,157 @@ int kv_dump(const char *path)
     }
 
     if (rename(tmp, path) != 0) {
-        log_error("kv_dump: rename 到 %s 失败: %s", path, strerror(errno));
+        log_error("kv_snapshot_save: rename 到 %s 失败: %s",
+                  path, strerror(errno));
         remove(tmp);
         return -1;
     }
 
     log_info("快照已落盘: %s（io_uring）", path);
     return 0;
+}
+
+/* 在内存中的数据集 buf 上逐条解析并执行 SET */
+static int snapshot_load_buf(const char *buf, size_t len,
+                             kv_handler_fn handler)
+{
+    if (handler == NULL) return -1;
+
+    const unsigned char *u = (const unsigned char *)buf;
+    size_t off = 0;
+
+    kvbuf tmp;
+    kvbuf_init(&tmp);
+    int rc = 0;
+    char cmd[] = "SET";
+
+    while (off < len) {
+        if (len - off < 4) { rc = -1; break; }
+
+        uint32_t klen = snap_get_u32(u + off);
+        off += 4;
+
+        if (klen == 0 || klen > (uint32_t)KV_MAX_ARG_LEN) { rc = -1; break; }
+        if ((size_t)klen > len - off) { rc = -1; break; }
+
+        const char *kbytes = buf + off;
+        off += klen;
+
+        if (len - off < 4) { rc = -1; break; }
+
+        uint32_t vlen = snap_get_u32(u + off);
+        off += 4;
+
+        if (vlen == 0 || vlen > (uint32_t)KV_MAX_ARG_LEN) { rc = -1; break; }
+        if ((size_t)vlen > len - off) { rc = -1; break; }
+
+        const char *vbytes = buf + off;
+        off += vlen;
+
+        if (memchr(kbytes, '\0', klen) != NULL ||
+            memchr(vbytes, '\0', vlen) != NULL) {
+            rc = -1;
+            break;
+        }
+
+        if (kvbuf_reserve(&tmp, (size_t)klen + (size_t)vlen + 2) != 0) {
+            rc = -1;
+            break;
+        }
+
+        char *key = tmp.p;
+        char *val = tmp.p + klen + 1;
+        memcpy(key, kbytes, klen);
+        key[klen] = '\0';
+        memcpy(val, vbytes, vlen);
+        val[vlen] = '\0';
+
+        char  *argv[3] = { cmd, key, val };
+        size_t argvlen[3] = { 3, klen, vlen };
+        char  response[64];
+
+        /* 加载绕过 kvbuf_process，要手动更新 GET 应答缓冲上界 */
+        kv_note_cmd_len((size_t)klen + (size_t)vlen + 64);
+
+        if (handler(3, argv, argvlen, response, -1) < 0) {
+            rc = -1;
+            break;
+        }
+    }
+
+    kvbuf_destroy(&tmp);
+    return rc;
+}
+
+static int snapshot_load_read(int fd, size_t len, kv_handler_fn handler)
+{
+    char *buf = (char *)malloc(len);
+    if (buf == NULL) {
+        log_error("快照: 内存不足");
+        return -1;
+    }
+
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, buf + got, len - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            log_error("快照: read 失败: %s", strerror(errno));
+            free(buf);
+            return -1;
+        }
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+
+    int rc;
+    if (got != len) {
+        log_error("快照: 文件读取不完整");
+        rc = -1;
+    } else {
+        rc = snapshot_load_buf(buf, len, handler);
+    }
+
+    free(buf);
+    return rc;
+}
+
+int kv_snapshot_load(const char *path, kv_handler_fn handler)
+{
+    if (path == NULL || handler == NULL) return -1;
+
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        if (errno == ENOENT) return 0;
+        log_error("快照: 打不开 %s: %s", path, strerror(errno));
+        return -1;
+    }
+
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        log_error("快照: fstat %s 失败: %s", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+
+    if (st.st_size <= 0) {
+        close(fd);
+        return 0;          /* 空文件 = 空数据集 */
+    }
+
+    size_t len = (size_t)st.st_size;
+    char *p = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (p == MAP_FAILED) {
+        log_warn("快照: mmap 失败(%s)，回退到 read", strerror(errno));
+        int rc = snapshot_load_read(fd, len, handler);
+        close(fd);
+        return rc;
+    }
+
+    int rc = snapshot_load_buf(p, len, handler);
+    munmap(p, len);
+    close(fd);
+    return rc;
 }
 
 /* ══════════════ 加载：read 版（mmap 失败时回退用） ══════════════ */
